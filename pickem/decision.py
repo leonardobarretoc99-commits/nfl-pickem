@@ -1,0 +1,163 @@
+from collections import Counter
+
+import numpy as np
+
+from .domain import DataError, stamp, utc
+from .opponents import train
+from .probability import at_yahoo, current_quotes, fit_from_store
+from .simulate import optimize, paired, simulate
+from .state import historical_views, make_week
+
+
+def future_periods(store, view):
+    league = store.league
+    counts = Counter(row["week"] for row in store.query("""
+        SELECT g.week FROM schedule s JOIN games g USING(game_key)
+        WHERE s.snapshot_id=? AND g.season=? AND g.week>?
+    """, (view.schedule["id"], league.season, view.week)))
+    for week in range(view.week + 1, league.periods + 1):
+        count = counts[week]
+        if not count and week > league.regular_weeks:
+            count = league.playoff_games[week - league.regular_weeks - 1]
+        if not count:
+            raise DataError(f"Missing regular-season game count for future week {week}; refresh the schedule")
+        yield week, count
+
+
+def as_mask(choices):
+    return sum((int(choice) << i) for i, choice in enumerate(choices))
+
+
+def baselines(games, markets, field, my_pick_set):
+    correct, national, league, contrarian, line, existing = [], [], [], [], [], []
+    opponents = [pid != my_pick_set for pid in field.pids]
+    for game in games:
+        model = markets[game.key]
+        a, b, push = model["probabilities"]
+        best = a < b
+        public = game.national_fav if game.national_fav is not None else 0.5
+        crowd = float(np.average(field.choices(game.national_fav)[opponents],
+                                 weights=field.submitted[opponents]))
+        correct.append(best)
+        national.append(public < 0.5 if public != 0.5 else best)
+        league.append(crowd < 0.5)
+        contrarian.append(crowd >= 0.5 if abs(a - b) <= 0.10 * (1 - push) else best)
+        moved = model["market_home_threshold"] - (game.home_threshold or 0)
+        if game.favorite != model["home"]:
+            moved = -moved
+        line.append(moved < 0 if moved else best)
+        chosen = game.cells[my_pick_set]["team"]
+        existing.append(chosen == game.underdog if chosen else best)
+    return {"highest cover": as_mask(correct), "national majority": as_mask(national),
+            "league majority": as_mask(league), "selective contrarian": as_mask(contrarian),
+            "line movement": as_mask(line), "saved picks": as_mask(existing)}
+
+
+def decide(store, week, objective="total", n=16000, seed=9345, *, preview=False, as_of=None):
+    league = store.league
+    clock = utc(as_of)
+    view = make_week(store, week, as_of)
+    fatal = {"roster", "join", "grade", "score", "rank", "timestamp"}
+    problems = [message for code, message in view.issues if code in fatal]
+    if problems:
+        raise DataError("; ".join(problems))
+    if not view.performance or not view.schedule:
+        raise DataError("Import Weekly Performance and nflverse schedule before making a decision")
+    if not preview and (not view.group["observed_at"] or not view.performance["observed_at"]):
+        raise DataError("Current Yahoo files need known capture times. Save fresh copies or use --preview.")
+    if not preview and any(code == "line" for code, _ in view.issues):
+        raise DataError("Yahoo distribution lines disagree with the pool; refresh the pages after Yahoo sets official lines")
+    awaiting = [g.key for g in view.games if g.status in ("awaiting_yahoo", "awaiting_reveal", "unknown")]
+    if awaiting:
+        raise DataError("Refresh Group Picks or its schedule to resolve: " + ", ".join(awaiting))
+    pending = [g for g in view.games if g.status in ("upcoming", "locked")]
+    edit = [g for g in pending if g.status == "upcoming"]
+    if not edit:
+        raise DataError("There are no remaining editable games in this week")
+    if any(not game.closes for game in edit):
+        raise DataError("Kickoff/lock times are needed for all editable games")
+    if n < 1000:
+        raise DataError("Use 1,000 or more evaluation simulations")
+    if objective == "weekly" and league.payout(week) == (0, 0):
+        raise DataError("This period has no weekly payout. Use total, season or accuracy.")
+    if view.distribution and not view.distribution["observed_at"] and not preview:
+        for game in pending:
+            game.national_fav = None
+    historical = [(prior.week, prior.games) for prior in historical_views(store, week, as_of)]
+    field = train(sorted(view.people), historical)
+    market = fit_from_store(store, view.schedule, league.season)
+    quote_map = current_quotes(store, clock)
+    prices = {g.key: at_yahoo(market, g, quote_map.get(g.key, []), preview) for g in pending}
+    future = list(future_periods(store, view))
+    baselines_mask = baselines(edit, prices, field, league.my_pick_set)
+    train_n = max(1000, min(6000, n // 2))
+    if objective == "accuracy":
+        selected, method, searched = baselines_mask["highest cover"], "exact marginal probabilities", 1
+        train_n = 0
+    else:
+        search = simulate(league, view, pending, prices, field, future, train_n, seed)
+        selected, method, searched = optimize(search, objective, list(baselines_mask.values()))
+        del search
+    evaluate = simulate(league, view, pending, prices, field, future, n, seed + 1)
+    hits = evaluate.hits(selected)
+    objective_values = evaluate.values(hits, objective)
+    strategies = {}
+    for label, mask in baselines_mask.items():
+        alternative = evaluate.hits(mask)
+        strategies[label] = {**evaluate.summarize(alternative),
+                             "difference": paired(objective_values, evaluate.values(alternative, objective))}
+    rng = np.random.default_rng(seed + 2)
+    random_hits = (evaluate.outcomes == rng.integers(0, 2, size=evaluate.outcomes.shape)).sum(axis=1)
+    strategies["random"] = {**evaluate.summarize(random_hits),
+                            "difference": paired(objective_values, evaluate.values(random_hits, objective))}
+    tests = {}
+    for stress in (-1, 1):
+        stressed = simulate(league, view, pending, prices, field, future, n, seed + 1, stress=stress)
+        own_values = stressed.values(stressed.hits(selected), objective)
+        tests[stress] = [
+            paired(own_values, stressed.values(stressed.hits(selected ^ (1 << i)), objective))["difference"]
+            for i in range(len(edit))
+        ]
+    games = {}
+    opponents = [pid != league.my_pick_set for pid in field.pids]
+    for i, game in enumerate(edit):
+        alt = evaluate.hits(selected ^ (1 << i))
+        result = paired(objective_values, evaluate.values(alt, objective))
+        is_dog = bool(selected & (1 << i))
+        crowd = np.average(field.choices(game.national_fav)[opponents], weights=field.submitted[opponents])
+        stress_range = [tests[-1][i], tests[1][i]]
+        games[game.key] = {
+            **prices[game.key], "favorite": game.favorite, "underdog": game.underdog,
+            "closes": game.closes, "national_favorite": game.national_fav,
+            "estimated_league_favorite": float(crowd),
+            "chosen": game.underdog if is_dog else game.favorite,
+            "alternative": game.favorite if is_dog else game.underdog,
+            "benchmark_picks": {label: game.underdog if mask & (1 << i) else game.favorite
+                                for label, mask in baselines_mask.items()},
+            "alternative_metrics": evaluate.summarize(alt),
+            "delta": result, "stress_deltas": stress_range,
+            "robust": result["mc_95"][0] > 0 and min(stress_range) > 0,
+        }
+    overall = {
+        "season": league.season, "league_id": league.id, "league_name": league.name,
+        "week": week, "decision_at": stamp(clock), "preview": preview, "objective": objective,
+        "mode": "preview" if preview else "replay" if as_of else "live",
+        "source_ids": {kind: getattr(view, kind)["id"] if getattr(view, kind) else None
+                       for kind in ("group", "performance", "distribution", "schedule")},
+        "observed_at": {kind: getattr(view, kind)["observed_at"] if getattr(view, kind) else None
+                        for kind in ("group", "performance", "distribution", "schedule")},
+        "seed": seed, "simulations": n, "search_simulations": train_n, "search": method,
+        "candidate_count": searched, "historical_opponent_games": field.games,
+        "historical_national_games": field.paired_public_games,
+        "weekly_points": view.people[league.my_pick_set]["points"],
+        "weekly_yahoo_rank": view.people[league.my_pick_set]["yahoo_rank"],
+        "prior_points": view.before[league.my_pick_set],
+        "cumulative_points": view.before[league.my_pick_set] + view.people[league.my_pick_set]["points"],
+        "cumulative_yahoo_rank": view.cumulative[league.my_pick_set]["yahoo_rank"],
+        "game_state_counts": dict(Counter(g.status for g in view.games)),
+        "locked_games": [g.key for g in pending if g.status == "locked"],
+        "future_periods": future, "selected_metrics": evaluate.summarize(hits),
+        "rank_distributions": evaluate.rank_dist(hits), "baselines": strategies,
+        "data_notes": [message for _, message in view.issues],
+    }
+    return overall, games

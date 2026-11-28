@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nfl-pickem-pool"
+version = "0.1.0"
+description = "Local Yahoo ATS pool ingestion and payout analysis"
+requires-python = ">=3.11"
+dependencies = ["lxml>=5,<7", "numpy>=1.26,<3", "tzdata>=2024.1; platform_system == 'Windows'"]
+
+[project.scripts]
+pickem = "pickem.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pickem*"]
