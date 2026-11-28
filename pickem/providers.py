@@ -103,10 +103,15 @@ def decimal_price(american):
     return 1 + (american / 100 if american > 0 else 100 / -american)
 
 
-def market_feed(store, event_id=None):
+def require_odds_key():
     key = os.environ.get("ODDS_API_KEY")
     if not key:
         raise DataError("Set ODDS_API_KEY in your local environment to collect sportsbook snapshots")
+    return key
+
+
+def market_feed(store, event_id=None):
+    key = require_odds_key()
     if event_id and (len(event_id) != 32 or not all(c in "0123456789abcdef" for c in event_id)):
         raise DataError("Pass a 32-character event ID from a captured Odds API snapshot")
     tail = f"/events/{event_id}/odds" if event_id else "/odds"
@@ -172,8 +177,8 @@ def parse_odds(raw, schedule, observed_at, tolerance_minutes=60):
     return rows, problems
 
 
-def fetch_odds(store, event_id=None):
-    slate = store.latest("schedule")
+def fetch_odds(store, event_id=None, *, schedule_snapshot=None, request_id=None):
+    slate = schedule_snapshot if schedule_snapshot is not None else store.latest("schedule")
     if slate is None:
         raise DataError("Import or fetch the nflverse schedule before collecting odds")
     schedule = store.query("""
@@ -183,8 +188,13 @@ def fetch_odds(store, event_id=None):
     if event_id and not store.query("SELECT 1 FROM odds WHERE event_id=? LIMIT 1", (event_id,)):
         raise DataError("First collect the main slate and use an event ID from it")
     raw, observed, limits = market_feed(store, event_id)
-    rows, problems = parse_odds(raw, schedule, observed)
+    try:
+        rows, problems = parse_odds(raw, schedule, observed)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        raise DataError("The Odds API returned invalid market data") from None
     endpoint = ODDS_BASE + (f"/events/{event_id}/odds" if event_id else "/odds")
-    sid, _ = store.add_provider("odds", rows, raw, "The Odds API", endpoint, observed,
-                                {"quota": limits, "unmatched": problems, "pairs": len(rows)})
+    metadata = {"quota": limits, "unmatched": problems, "pairs": len(rows)}
+    if request_id is not None:
+        metadata["request_id"] = request_id
+    sid, _ = store.add_provider("odds", rows, raw, "The Odds API", endpoint, observed, metadata)
     return sid, rows, problems, limits

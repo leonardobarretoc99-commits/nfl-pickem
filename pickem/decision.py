@@ -53,10 +53,7 @@ def baselines(games, markets, field, my_pick_set):
             "line movement": as_mask(line), "saved picks": as_mask(existing)}
 
 
-def decide(store, week, objective="total", n=16000, seed=9345, *, preview=False, as_of=None):
-    league = store.league
-    clock = utc(as_of)
-    view = make_week(store, week, as_of)
+def validate_week(league, view, objective, n, *, preview=False, require_editable=True):
     fatal = {"roster", "join", "grade", "score", "rank", "timestamp"}
     problems = [message for code, message in view.issues if code in fatal]
     if problems:
@@ -72,21 +69,37 @@ def decide(store, week, objective="total", n=16000, seed=9345, *, preview=False,
         raise DataError("Refresh Group Picks or its schedule to resolve: " + ", ".join(awaiting))
     pending = [g for g in view.games if g.status in ("upcoming", "locked")]
     edit = [g for g in pending if g.status == "upcoming"]
-    if not edit:
+    if not edit and require_editable:
         raise DataError("There are no remaining editable games in this week")
     if any(not game.closes for game in edit):
         raise DataError("Kickoff/lock times are needed for all editable games")
     if n < 1000:
         raise DataError("Use 1,000 or more evaluation simulations")
-    if objective == "weekly" and league.payout(week) == (0, 0):
+    if objective == "weekly" and league.payout(view.week) == (0, 0) and (edit or require_editable):
         raise DataError("This period has no weekly payout. Use total, season or accuracy.")
+    return pending, edit
+
+
+def decide(store, week, objective="total", n=16000, seed=9345, *, preview=False, as_of=None):
+    clock = utc(as_of)
+    view = make_week(store, week, as_of, clock=clock)
+    pending, edit = validate_week(store.league, view, objective, n, preview=preview)
+    history = list(historical_views(store, week, as_of))
+    quote_map = current_quotes(store, clock)
+    mode = "preview" if preview else "replay" if as_of else "live"
+    return evaluate_slate(store, view, pending, edit, history, quote_map, clock, objective, n, seed, mode)
+
+
+def evaluate_slate(store, view, pending, edit, history, quote_map, clock, objective, n, seed, mode):
+    league = store.league
+    week = view.week
+    preview = mode == "preview"
     if view.distribution and not view.distribution["observed_at"] and not preview:
         for game in pending:
             game.national_fav = None
-    historical = [(prior.week, prior.games) for prior in historical_views(store, week, as_of)]
+    historical = [(prior.week, prior.games) for prior in history]
     field = train(sorted(view.people), historical)
     market = fit_from_store(store, view.schedule, league.season)
-    quote_map = current_quotes(store, clock)
     prices = {g.key: at_yahoo(market, g, quote_map.get(g.key, []), preview) for g in pending}
     future = list(future_periods(store, view))
     baselines_mask = baselines(edit, prices, field, league.my_pick_set)
@@ -141,7 +154,7 @@ def decide(store, week, objective="total", n=16000, seed=9345, *, preview=False,
     overall = {
         "season": league.season, "league_id": league.id, "league_name": league.name,
         "week": week, "decision_at": stamp(clock), "preview": preview, "objective": objective,
-        "mode": "preview" if preview else "replay" if as_of else "live",
+        "mode": mode,
         "source_ids": {kind: getattr(view, kind)["id"] if getattr(view, kind) else None
                        for kind in ("group", "performance", "distribution", "schedule")},
         "observed_at": {kind: getattr(view, kind)["observed_at"] if getattr(view, kind) else None

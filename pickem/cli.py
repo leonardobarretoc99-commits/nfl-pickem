@@ -53,10 +53,18 @@ def cli_parser():
     sub.add_parser("capture").add_argument("--event")
     sub.add_parser("events")
     recommend = commands.add_parser("decide", help="Evaluate the remaining open slate")
-    recommend.add_argument("--week", type=int)
-    recommend.add_argument("--objective", choices=("accuracy", "weekly", "season", "total"), default="total")
-    recommend.add_argument("--simulations", type=int, default=12000)
-    recommend.add_argument("--seed", type=int, default=9345)
+    update = commands.add_parser("update", help="Ingest Yahoo captures, refresh providers and save a live report")
+    for command in (recommend, update):
+        command.add_argument("--week", type=int)
+        command.add_argument("--objective", choices=("accuracy", "weekly", "season", "total"), default="total")
+        command.add_argument("--simulations", type=int, default=12000)
+        command.add_argument("--seed", type=int, default=9345)
+    update.add_argument("--inbox", type=Path, help="Browser-save folder (default: inbox beside the database)")
+    update.add_argument("--report-dir", type=Path, default=Path("reports"))
+    update.add_argument("--odds-max-age-minutes", type=int, default=60,
+                        help="Refresh editable-game odds older than this (1–1080, default 60)")
+    update.add_argument("--force-odds-refresh", action="store_true",
+                        help="Request new prices, including after an uncertain prior request")
     recommend.add_argument("--as-of")
     recommend.add_argument("--preview", action="store_true")
     recommend.add_argument("--output", type=Path)
@@ -92,21 +100,24 @@ def file_signature(path):
     return stat.st_size, stat.st_mtime_ns
 
 
-def import_html(store, path, observed_at=None, use_mtime=False, archive=True):
+def import_html(store, path, observed_at=None, use_mtime=False, archive=True, *, announce=True):
     size, modified = file_signature(path)
     raw = path.read_bytes()
     if (size, modified) != file_signature(path):
         raise DataError("File changed while reading. Import it after the browser finishes saving.")
     page = yahoo.parse(raw, store.league)
     if page is None:
-        print(f"Skipped {path.name} (individual picks page)", flush=True)
+        if announce:
+            print(f"Skipped {path.name} (individual picks page)", flush=True)
         return
     basis = "explicit" if observed_at else "browser file mtime" if use_mtime else "unknown"
     if use_mtime:
         observed_at = datetime.fromtimestamp(modified / 1e9, timezone.utc)
     sid, inserted = store.add_yahoo(page, raw, path, observed_at, archive, basis)
-    print(f"{'Imported' if inserted else 'Already recorded'} {page.kind} {page.week or ''} "
-          f"[snapshot {sid}] {path.name}", flush=True)
+    if announce:
+        print(f"{'Imported' if inserted else 'Already recorded'} {page.kind} {page.week or ''} "
+              f"[snapshot {sid}] {path.name}", flush=True)
+    return sid, inserted
 
 
 def watch_folder(store, args):
@@ -243,6 +254,9 @@ def dispatch(store, args):
             """, (*store.identity, utc().isoformat(timespec="microseconds")))
             for row in rows:
                 print(row["event_id"], row["game_key"], row["kickoff"])
+    elif args.command == "update":
+        from .update import update
+        return update(store, args)
     elif args.command == "decide":
         from .decision import decide
         from .reports import decision_markdown
@@ -277,7 +291,7 @@ def main(argv=None):
         return dispatch(store, args)
     except KeyboardInterrupt:
         print("Stopped")
-        return 0
+        return 130 if args.command == "update" else 0
     except (ValueError, OSError) as exc:
         print(f"pickem: {exc}", file=sys.stderr)
         return 1
