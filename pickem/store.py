@@ -112,11 +112,14 @@ class Store:
     def query(self, sql, bindings=()):
         return self.db.execute(sql, bindings).fetchall()
 
-    def latest(self, kind, week=None, *, as_of=None):
+    def latest(self, kind, week=None, *, as_of=None, available_by=None):
         filters = "" if as_of is None else "AND observed_at <= ?"
         bindings = (kind, *self.identity, week)
         if as_of is not None:
             bindings += (stamp(as_of),)
+        if available_by is not None:
+            filters += " AND acquired_at <= ?"
+            bindings += (stamp(available_by),)
         rows = self.query(f"""
             SELECT * FROM snapshots WHERE kind=? AND season=? AND league_id=? AND week IS ? {filters}
             ORDER BY observed_at IS NOT NULL DESC, observed_at DESC, id DESC LIMIT 1

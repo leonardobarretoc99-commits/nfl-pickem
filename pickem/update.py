@@ -314,6 +314,17 @@ def publish_report(directory, run_id, overall, games):
     return path
 
 
+def track_strategies(store, week, directory, cutoff, *, make_picks=False):
+    from .strategy_store import installed
+
+    try:
+        if installed(store):
+            from .strategy import run_tracking
+            run_tracking(store, week, directory, make_picks=make_picks, cutoff=cutoff)
+    except Exception as exc:
+        print(f"Prospective tracking incomplete: {exc}", file=sys.stderr)
+
+
 def run_update(store, args, database):
     if not 1 <= args.odds_max_age_minutes <= MODEL_ODDS_MINUTES:
         raise DataError("Use --odds-max-age-minutes between 1 and 1080")
@@ -343,6 +354,7 @@ def run_update(store, args, database):
         print(f"Warning: {warning}", flush=True)
     if not edit:
         print("Odds: skipped. Optimization: skipped because there are no remaining editable games.")
+        track_strategies(store, week, args.report_dir, clock)
         return 0
     list(future_periods(store, view))
     print("Data quality: passed preflight", flush=True)
@@ -353,6 +365,7 @@ def run_update(store, args, database):
     view, pending, edit = week_inputs(store, args, week, cutoff)
     if not edit:
         print("Optimization: skipped because there are no remaining editable games.")
+        track_strategies(store, week, args.report_dir, cutoff)
         return 0
     quotes = current_quotes(store, cutoff)
     missing = [game.key for game in pending if not quotes.get(game.key)]
@@ -395,6 +408,7 @@ def run_update(store, args, database):
         print(f"Warning: {warning}", file=sys.stderr)
     path = publish_report(args.report_dir, run_id, overall, games)
     print(f"Report: {path}")
+    track_strategies(store, week, args.report_dir, cutoff, make_picks=True)
     return 0
 
 

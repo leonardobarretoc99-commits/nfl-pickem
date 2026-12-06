@@ -78,14 +78,17 @@ def fit_from_store(store, snapshot, before_season):
     return MarginModel([r["margin"] for r in rows], [r["line"] for r in rows])
 
 
-def current_quotes(store, at, hours=18):
+def current_quotes(store, at, hours=18, *, available_by=None):
     """Keep a recent main quote per book, plus recent alternate thresholds."""
     rows = store.query("""
         SELECT o.*, s.observed_at, s.id AS source_id
         FROM odds o JOIN snapshots s ON s.id=o.snapshot_id
         WHERE s.season=? AND s.league_id=? AND s.observed_at<=? AND s.observed_at>=?
+            AND (? IS NULL OR s.acquired_at<=?)
         ORDER BY s.observed_at DESC, s.id DESC
-    """, (*store.identity, stamp(at), stamp(at - timedelta(hours=hours))))
+    """, (*store.identity, stamp(at), stamp(at - timedelta(hours=hours)),
+          stamp(available_by) if available_by is not None else None,
+          stamp(available_by) if available_by is not None else None))
     quotes = defaultdict(list)
     seen = set()
     for row in rows:

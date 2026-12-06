@@ -214,6 +214,57 @@ season = [6500, 3000]
         self.update(contains="week 1 (automatic)")
         self.assertEqual(self.calls, ["nflverse", "The Odds API"])
 
+    def test_opt_in_tracking_records_then_settles_without_provider_calls(self):
+        from pickem.domain import stamp
+        from pickem.strategy_store import cohorts, results
+
+        def clock(value=None):
+            return self.clock if value is None else utc(value)
+
+        for module in ("store", "strategy", "strategy_store"):
+            self.enterContext(patch(f"pickem.{module}.utc", side_effect=clock))
+            if module != "store":
+                self.enterContext(patch(f"pickem.{module}.stamp", side_effect=lambda value=None: stamp(clock(value))))
+        self.clock = KC_KICKOFF - timedelta(hours=4)
+        self.feed = schedule_csv(before_first=True)
+        self.market_games.extend([
+            (KC_KICKOFF, "Kansas City Chiefs", "Baltimore Ravens", 3.5),
+            (BUF_KICKOFF, "Buffalo Bills", "New York Jets", 3),
+        ])
+        masked = group(marked=False).replace(b">Bal</td><td>Buf</td>", b">--</td><td>--</td>")
+        self.captures(picks=masked, weekly=performance(points=0))
+        code, output = self.cli("strategy", "enroll", "--start-week", "1", "--confirm-prizes",
+                                "--optimization-simulations", "1000")
+        self.assertEqual(code, 0, output)
+        with patch("pickem.strategy.generate", side_effect=OSError("synthetic tracker interruption")):
+            self.update(contains="Prospective tracking incomplete")
+        self.assertTrue(any(report.read_text().startswith("# Week 1 decision report")
+                            for report in self.reports.glob("*.md")))
+        self.update(contains="recorded 21 new decisions")
+        store = self.store()
+        [cohort] = cohorts(store)
+        self.assertEqual(self.clock.isoformat(timespec="microseconds"), cohort["started_at"])
+        self.assertEqual(len(store.query("SELECT * FROM strategy_picks")), 21)
+        self.update(contains="recorded 0 new decisions")
+        self.assertEqual(self.calls, ["nflverse", "The Odds API"])
+        self.clock = PHI_KICKOFF + timedelta(hours=5)
+        self.feed = schedule_csv(final=True)
+        self.captures(picks=FINAL_GROUP, weekly=performance(points=2))
+        paths = list(self.inbox.glob("*"))
+        self.assertEqual(self.cli("ingest", "--file-mtime", *(str(path) for path in paths))[0], 0)
+        self.assertEqual(self.cli("schedule", "fetch")[0], 0)
+        previous_calls = list(self.calls)
+        args = ("strategy", "settle", "--through", "1", "--report-dir", str(self.reports))
+        self.assertEqual(self.cli(*args)[0], 0)
+        self.clock += timedelta(seconds=1)
+        self.assertEqual(self.cli(*args)[0], 0)
+        self.assertEqual(self.calls, previous_calls)
+        self.assertEqual(len(store.query("SELECT * FROM strategy_frozen")), 21)
+        self.assertEqual(len(store.query("SELECT * FROM strategy_results")), 3)
+        self.assertTrue(all(row["status"] == "confirmed" for row in results(store, cohort).values()))
+        reports = list(self.reports.glob("prospective-*.md"))
+        self.assertTrue(any("| 1 | actual | 2 | 2" in report.read_text() for report in reports))
+
     def test_auto_detection_normalizes_playoff_period(self):
         first_playoff_kickoff = PHI_KICKOFF + timedelta(weeks=18)
         self.clock = first_playoff_kickoff + timedelta(minutes=1)

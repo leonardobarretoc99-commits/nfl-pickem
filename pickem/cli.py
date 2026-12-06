@@ -69,6 +69,21 @@ def cli_parser():
                         help="Refresh editable-game odds older than this (1–1080, default 60)")
     update.add_argument("--force-odds-refresh", action="store_true",
                         help="Request new prices, including after an uncertain prior request")
+    tracking = commands.add_parser("strategy", help="Manage prospective strategy tracking")
+    actions = tracking.add_subparsers(dest="strategy_action", required=True)
+    enroll = actions.add_parser("enroll", help="Enable a versioned prospective cohort before its starting week locks")
+    enroll.add_argument("--start-week", type=int, required=True)
+    enroll.add_argument("--confirm-prizes", action="store_true")
+    enroll.add_argument("--objective", choices=("accuracy", "weekly", "season", "total"), default="total")
+    enroll.add_argument("--seed", type=int, default=9345)
+    enroll.add_argument("--search", choices=("auto", "exhaustive", "coordinate"), default="auto")
+    enroll.add_argument("--optimization-simulations", type=int)
+    settlement = actions.add_parser("settle", help="Settle and report from stored sources without network requests")
+    settlement.add_argument("--through", type=int)
+    settlement.add_argument("--report-dir", type=Path, default=Path("reports"))
+    revisions = actions.add_parser("picks", help="Inspect prospective pick revisions and their status")
+    revisions.add_argument("--cohort", type=int, required=True)
+    revisions.add_argument("--week", type=int, required=True)
     recommend.add_argument("--as-of")
     recommend.add_argument("--preview", action="store_true")
     recommend.add_argument("--output", type=Path)
@@ -258,6 +273,9 @@ def dispatch(store, args):
             """, (*store.identity, utc().isoformat(timespec="microseconds")))
             for row in rows:
                 print(row["event_id"], row["game_key"], row["kickoff"])
+    elif args.command == "strategy":
+        from .strategy import strategy_command
+        return strategy_command(store, args)
     elif args.command == "update":
         from .update import update
         return update(store, args)

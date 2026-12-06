@@ -104,3 +104,36 @@ Run the same command again first. Imported observations and provider snapshots a
 Model runs and their game records are saved together. The report is published after rendering succeeds, with a unique UTC timestamp and run identifier. When validated inputs still match, a rerun reuses the saved run and can publish a missing report. If the slate or prices have changed, the rerun can create a new model run. Earlier reports and observations remain available. Runs with no editable games skip odds and report generation.
 
 Lock and request files live beside the SQLite database. Keep them with the database during recovery. Run manual capture and ingestion commands separately from an active update. A schedule or Yahoo capture can lag a real game result, and the Odds API may omit valid pregame coverage. The command reports detected gaps and uses the captured state for the decision. There is no database schema migration.
+
+## Prospective strategy tracking
+
+The standard decision report compares strategies from the actual entry's current position. The opt-in prospective report tracks separate hypothetical histories. Each policy replaces the actual entry against the same observed opponents. The tracker never submits selections to Yahoo.
+
+Before enrollment, verify the configured weekly and season awards against the league's rules. Choose the next scoring period whose first game has not locked. For example:
+
+```sh
+python -m pickem strategy enroll --start-week 12 --confirm-prizes
+python -m pickem update --week 12
+python -m pickem strategy picks --cohort 1 --week 12
+python -m pickem strategy settle --through 12
+```
+
+The first update needs fresh Group Picks, Spread Only, and Weekly Performance for the starting slate, plus a stored and reconciled final Group Picks capture for the preceding period when starting after week 1. Save and ingest the preceding period's final Group Picks if needed. Enrollment stays staged until these checks pass before the first lock. If that boundary is missed, enroll for a later period. Older runs and retrospective evaluations are excluded from the cohort.
+
+Enrollment pins the league configuration, objective, optimizer settings, seed, and strategy code digest. Optional enrollment flags are `--objective`, `--search`, `--seed`, and `--optimization-simulations`. Later update flags control the ordinary recommendation. Changing strategy code requires a new prospective cohort for new selections. A recorded cohort can still be settled under its original league configuration. One Random trajectory uses the seed, version, and game identity.
+
+A decision is eligible only after the ledger records it durably and before the game's validated lock. Prospective tracking requires the selected Yahoo Spread Only and nflverse schedule captures to agree on kickoff. Missing or conflicting timing evidence keeps the selection provisional and blocks new picks for that game. Once reconciled, an earlier lock can invalidate a frozen pick for scoring, while a later kickoff does not reopen a lock already reconciled and recorded. The original decision stays in the ledger. The source cutoff excludes captures imported afterward. The optimizer uses the same eligibility rule as settlement and reporting when it uses frozen picks for locked games. An unconfirmed batch left after interruption cannot count, and an update can retry while affected games remain open.
+
+The separate `prospective-*.md` report covers the weekly trajectory, current point-based rank ranges, coverage, market calibration, and paired point differences. Incomplete settlement produces provisional points or rankings. Prize ranges use the configured awards and the possible placing within unresolved ties. They do not represent verified payments. Missing decisions score zero and are counted separately from incorrect picks. ATS accuracy excludes pushes and missing picks. The comparisons hold opponents' observed behavior fixed. Results over a handful of scoring periods are descriptive.
+
+The tracker reuses stored inputs and requests no additional sportsbook data. A fault in tracking leaves the ordinary decision report available. Run `strategy settle` after importing final captures to settle without network requests. Corrections generate new settlement evidence while preserving earlier decisions and reports. The tracker never fabricates missing predictions or imports earlier research into prospective standings.
+
+### Backup and migration
+
+`strategy enroll` applies an additive, versioned SQLite migration. Before your first live enrollment, stop writers and make a SQLite backup using a new local destination. For example:
+
+```sh
+sqlite3 data/pool.sqlite ".backup 'data/pool-before-prospective.sqlite'"
+```
+
+Keep the backup and the original league configuration private. Confirm the backup opens before enrolling. The migration leaves the existing decision tables in place. If rollback is needed, stop writers, preserve the current database and its sidecars, and restore the backup to a separate path first. Validate that copy before using it as the operational database. Restoring a backup reverts database writes made since the backup.

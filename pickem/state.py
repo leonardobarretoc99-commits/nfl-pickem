@@ -102,14 +102,14 @@ def result_state(row, nfl, at, closes):
     return "unknown", None
 
 
-def make_week(store, week, as_of=None, *, clock=None):
+def make_week(store, week, as_of=None, *, clock=None, available_by=None):
     at = utc(clock if clock is not None else as_of)
-    group = store.latest("group", week, as_of=as_of)
+    group = store.latest("group", week, as_of=as_of, available_by=available_by)
     if group is None:
         raise DataError(f"No eligible Group Picks capture for week {week}")
-    dist = store.latest("distribution", week, as_of=as_of)
-    perf = store.latest("performance", as_of=as_of)
-    schedule = store.latest("schedule", as_of=as_of)
+    dist = store.latest("distribution", week, as_of=as_of, available_by=available_by)
+    perf = store.latest("performance", as_of=as_of, available_by=available_by)
+    schedule = store.latest("schedule", as_of=as_of, available_by=available_by)
     games = rows_by_key(store, "group_games", group)
     public = rows_by_key(store, "distribution", dist)
     nfl = rows_by_key(store, "schedule", schedule)
@@ -209,11 +209,11 @@ def audit_inventory(store, through=None):
     return active, result
 
 
-def historical_views(store, exclusive_week, as_of=None):
+def historical_views(store, exclusive_week, as_of=None, *, available_by=None):
     for week in range(1, exclusive_week):
-        if not store.latest("group", week, as_of=as_of):
+        if not store.latest("group", week, as_of=as_of, available_by=available_by):
             continue
-        view = make_week(store, week, as_of)
+        view = make_week(store, week, as_of, available_by=available_by)
         if view.status == "final" and not any(code in ("join", "grade", "score", "rank", "roster", "timestamp")
                                              for code, _ in view.issues):
             yield view
