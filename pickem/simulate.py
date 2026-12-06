@@ -3,9 +3,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .domain import DataError
 from .opponents import logit, sigmoid
 
 OBJECTIVES = ("accuracy", "weekly", "season", "total")
+EXHAUSTIVE_MAX_GAMES = 16
+AUTO_EXHAUSTIVE_WORK_LIMIT = (1 << EXHAUSTIVE_MAX_GAMES) * 12_000
+EXHAUSTIVE_WORK_LIMIT = (1 << EXHAUSTIVE_MAX_GAMES) * 20_000
 
 
 @dataclass
@@ -37,14 +41,23 @@ class Scenarios:
     def values(self, hits, objective):
         if objective == "accuracy":
             return self.invested + hits
-        w1, w2, s1, s2 = self.metrics(hits)
+        return self._payout_values(*self.metrics(hits), self.future_weekly, objective)
+
+    def _payout_values(self, w1, w2, s1, s2, future_weekly, objective):
         weekly = self.weekly_payout[0] * w1 + self.weekly_payout[1] * w2
         season = self.season_payout[0] * s1 + self.season_payout[1] * s2
         if objective == "weekly":
             return weekly
         if objective == "season":
             return season
-        return weekly + season + self.future_weekly
+        return weekly + season + future_weekly
+
+    def objective_table(self, objective):
+        """Objective values by scenario and number of editable picks won."""
+        if objective == "accuracy":
+            return self.invested[:, None] + np.arange(self.outcomes.shape[1] + 1)
+        return self._payout_values(self.weekly_first, self.weekly_second, self.season_first,
+                                   self.season_second, self.future_weekly[:, None], objective)
 
     def summarize(self, hits):
         w1, w2, s1, s2 = self.metrics(hits)
@@ -179,18 +192,58 @@ def simulate(league, view, games, probabilities, field, future, n, seed,
                      later_ev, league.payout(view.week), league.final)
 
 
-def optimize(scenarios, objective, starting, exhaustive_limit=11):
+BYTE_POPCOUNT = np.array([i.bit_count() for i in range(256)], dtype=np.uint8)
+
+
+def packed_exhaustive(scenarios, objective):
+    """Score up to 16 editable games in bounded batches with a uint16 mask per draw."""
+    outcomes = scenarios.outcomes
+    width = outcomes.shape[1]
+    if width > EXHAUSTIVE_MAX_GAMES:
+        raise ValueError("Packed exhaustive search supports up to 16 editable games")
+    bits = np.left_shift(np.uint16(1), np.arange(width, dtype=np.uint16))
+    dogs = (outcomes == 1) @ bits
+    decided = (outcomes != 2) @ bits
+    row = np.arange(len(outcomes))
+    table = scenarios.objective_table(objective)
+    combinations = 1 << width
+    best_mask, best_value = 0, -np.inf
+    for start in range(0, combinations, 64):
+        masks = np.arange(start, min(start + 64, combinations), dtype=np.uint16)
+        matches = ~(masks[:, None] ^ dogs) & decided
+        hits = BYTE_POPCOUNT[matches & 255] + BYTE_POPCOUNT[matches >> 8]
+        values = table[row, hits].mean(axis=1)
+        best = int(values.argmax())
+        if values[best] > best_value:
+            best_mask, best_value = start + best, values[best]
+    return best_mask, "exhaustive", combinations
+
+
+def resolve_search(width, simulations, requested):
+    if requested == "coordinate":
+        return requested
+    if requested not in ("auto", "exhaustive"):
+        raise DataError(f"Unknown search method {requested!r}")
+    work_limit = AUTO_EXHAUSTIVE_WORK_LIMIT if requested == "auto" else EXHAUSTIVE_WORK_LIMIT
+    feasible = width <= EXHAUSTIVE_MAX_GAMES and (1 << width) * simulations <= work_limit
+    if requested == "exhaustive" and not feasible:
+        raise DataError(f"Exhaustive search exceeds its limit of {EXHAUSTIVE_MAX_GAMES} games and "
+                        f"{EXHAUSTIVE_WORK_LIMIT:,} slate-simulation pairs. "
+                        "Use --search coordinate or reduce --optimization-simulations.")
+    return "exhaustive" if feasible else "coordinate"
+
+
+def optimize(scenarios, objective, starting, *, search="auto"):
     n_games = scenarios.outcomes.shape[1]
+    if resolve_search(n_games, len(scenarios.outcomes), search) == "exhaustive":
+        return packed_exhaustive(scenarios, objective)
+
     cache = {}
 
     def value(mask):
         if mask not in cache:
             cache[mask] = float(scenarios.values(scenarios.hits(mask), objective).mean())
         return cache[mask]
-
-    if n_games <= exhaustive_limit:
-        choice = max(range(1 << n_games), key=value)
-        return choice, "exhaustive", len(cache)
 
     def ascend(mask):
         while True:

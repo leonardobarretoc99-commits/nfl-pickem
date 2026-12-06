@@ -1,12 +1,36 @@
 from collections import Counter
+from time import perf_counter
 
 import numpy as np
 
 from .domain import DataError, stamp, utc
 from .opponents import train
 from .probability import at_yahoo, current_quotes, fit_from_store
-from .simulate import optimize, paired, simulate
+from .simulate import optimize, paired, resolve_search, simulate
 from .state import historical_views, make_week
+
+DEFAULT_OPTIMIZATION_SIMULATIONS = 6000
+MAX_OPTIMIZATION_SIMULATIONS = 50_000
+
+
+def benchmark_comparison(selected, benchmark):
+    comparison = paired(selected, benchmark)
+    difference = comparison["difference"]
+    low, high = comparison["mc_95"]
+    classification = (
+        "benchmark ahead, interval excludes zero" if high < 0 else
+        "benchmark ahead, inconclusive" if difference < 0 else
+        "selected ahead" if difference > 0 else "tied"
+    )
+    return {
+        **comparison,
+        "selected_value": float(selected.mean()),
+        "benchmark_value": float(benchmark.mean()),
+        "absolute_difference": abs(difference),
+        "benchmark_ahead": difference < 0,
+        "excludes_zero": high < 0 or low > 0,
+        "classification": classification,
+    }
 
 
 def future_periods(store, view):
@@ -80,17 +104,32 @@ def validate_week(league, view, objective, n, *, preview=False, require_editable
     return pending, edit
 
 
-def decide(store, week, objective="total", n=16000, seed=9345, *, preview=False, as_of=None):
+def search_simulations(width, objective, search, requested_n):
+    if requested_n is not None and requested_n < 1000:
+        raise DataError("Use 1,000 or more optimization simulations")
+    if requested_n is not None and requested_n > MAX_OPTIMIZATION_SIMULATIONS:
+        raise DataError(f"Use at most {MAX_OPTIMIZATION_SIMULATIONS:,} optimization simulations")
+    if objective == "accuracy":
+        return 0
+    count = requested_n if requested_n is not None else DEFAULT_OPTIMIZATION_SIMULATIONS
+    resolve_search(width, count, search)
+    return count
+
+
+def decide(store, week, objective="total", n=16000, seed=9345, *, preview=False, as_of=None,
+           search="auto", optimization_simulations=None):
     clock = utc(as_of)
     view = make_week(store, week, as_of, clock=clock)
     pending, edit = validate_week(store.league, view, objective, n, preview=preview)
     history = list(historical_views(store, week, as_of))
     quote_map = current_quotes(store, clock)
     mode = "preview" if preview else "replay" if as_of else "live"
-    return evaluate_slate(store, view, pending, edit, history, quote_map, clock, objective, n, seed, mode)
+    return evaluate_slate(store, view, pending, edit, history, quote_map, clock, objective, n, seed, mode,
+                          search, optimization_simulations)
 
 
-def evaluate_slate(store, view, pending, edit, history, quote_map, clock, objective, n, seed, mode):
+def evaluate_slate(store, view, pending, edit, history, quote_map, clock, objective, n, seed, mode,
+                   search="auto", optimization_simulations=None):
     league = store.league
     week = view.week
     preview = mode == "preview"
@@ -103,14 +142,15 @@ def evaluate_slate(store, view, pending, edit, history, quote_map, clock, object
     prices = {g.key: at_yahoo(market, g, quote_map.get(g.key, []), preview) for g in pending}
     future = list(future_periods(store, view))
     baselines_mask = baselines(edit, prices, field, league.my_pick_set)
-    train_n = max(1000, min(6000, n // 2))
+    train_n = search_simulations(len(edit), objective, search, optimization_simulations)
+    started = perf_counter()
     if objective == "accuracy":
         selected, method, searched = baselines_mask["highest cover"], "exact marginal probabilities", 1
-        train_n = 0
     else:
-        search = simulate(league, view, pending, prices, field, future, train_n, seed)
-        selected, method, searched = optimize(search, objective, list(baselines_mask.values()))
-        del search
+        training = simulate(league, view, pending, prices, field, future, train_n, seed)
+        selected, method, searched = optimize(training, objective, list(baselines_mask.values()), search=search)
+        del training
+    optimization_seconds = perf_counter() - started
     evaluate = simulate(league, view, pending, prices, field, future, n, seed + 1)
     hits = evaluate.hits(selected)
     objective_values = evaluate.values(hits, objective)
@@ -118,11 +158,11 @@ def evaluate_slate(store, view, pending, edit, history, quote_map, clock, object
     for label, mask in baselines_mask.items():
         alternative = evaluate.hits(mask)
         strategies[label] = {**evaluate.summarize(alternative),
-                             "difference": paired(objective_values, evaluate.values(alternative, objective))}
+                             "difference": benchmark_comparison(objective_values, evaluate.values(alternative, objective))}
     rng = np.random.default_rng(seed + 2)
     random_hits = (evaluate.outcomes == rng.integers(0, 2, size=evaluate.outcomes.shape)).sum(axis=1)
     strategies["random"] = {**evaluate.summarize(random_hits),
-                            "difference": paired(objective_values, evaluate.values(random_hits, objective))}
+                            "difference": benchmark_comparison(objective_values, evaluate.values(random_hits, objective))}
     tests = {}
     for stress in (-1, 1):
         stressed = simulate(league, view, pending, prices, field, future, n, seed + 1, stress=stress)
@@ -148,7 +188,7 @@ def evaluate_slate(store, view, pending, edit, history, quote_map, clock, object
             "benchmark_picks": {label: game.underdog if mask & (1 << i) else game.favorite
                                 for label, mask in baselines_mask.items()},
             "alternative_metrics": evaluate.summarize(alt),
-            "delta": result, "stress_deltas": stress_range,
+            "delta": result, "stress_deltas": stress_range, "negative_increment": result["difference"] < 0,
             "robust": result["mc_95"][0] > 0 and min(stress_range) > 0,
         }
     overall = {
@@ -160,6 +200,8 @@ def evaluate_slate(store, view, pending, edit, history, quote_map, clock, object
         "observed_at": {kind: getattr(view, kind)["observed_at"] if getattr(view, kind) else None
                         for kind in ("group", "performance", "distribution", "schedule")},
         "seed": seed, "simulations": n, "search_simulations": train_n, "search": method,
+        "search_configuration": {"method": search, "optimization_simulations": optimization_simulations},
+        "possible_combinations": 1 << len(edit), "optimization_seconds": optimization_seconds,
         "candidate_count": searched, "historical_opponent_games": field.games,
         "historical_national_games": field.paired_public_games,
         "weekly_points": view.people[league.my_pick_set]["points"],

@@ -12,6 +12,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from pickem.cli import main
+from pickem.decision import decide, simulate
 from pickem.domain import DataError, utc
 from pickem.providers import ODDS_BASE, SCHEDULE_URL, fetch_odds
 from pickem.store import Store
@@ -280,6 +281,41 @@ season = [6500, 3000]
         self.clock += timedelta(minutes=15)
         self.update("--odds-max-age-minutes", "10", contains="captured snapshot")
         self.assertEqual(self.calls, ["nflverse", "The Odds API", "The Odds API"])
+
+    def test_search_settings_separate_runs_and_preserve_independent_evaluation(self):
+        self.captures()
+        with patch("pickem.decision.simulate", wraps=simulate) as sampler:
+            self.update("--optimization-simulations", "1100", "--simulations", "1400", "--seed", "25")
+        self.assertEqual([(call.args[-2:], call.kwargs.get("stress", 0)) for call in sampler.call_args_list],
+                         [((1100, 25), 0), ((1400, 26), 0), ((1400, 26), -1), ((1400, 26), 1)])
+        self.update("--optimization-simulations", "1100", "--simulations", "1400", "--seed", "25",
+                    contains="Optimization: reused run")
+        self.update("--optimization-simulations", "1100", "--simulations", "1400", "--seed", "25",
+                    "--search", "coordinate")
+        self.update("--optimization-simulations", "1100", "--simulations", "1600", "--seed", "25")
+        records = [json.loads(row["metadata_json"]) for row in self.run_rows()]
+        self.assertEqual([r["search"] for r in records], ["exhaustive", "multi-start coordinate search", "exhaustive"])
+        self.assertEqual([r["search_configuration"]["method"] for r in records], ["auto", "coordinate", "auto"])
+        self.assertEqual([r["search_simulations"] for r in records], [1100] * 3)
+        self.assertEqual([r["simulations"] for r in records], [1400, 1400, 1600])
+        picks = [json.loads(row[0])["chosen"] for row in self.store().query(
+            "SELECT report_json FROM model_games ORDER BY run_id")]
+        self.assertEqual(picks[0], picks[2])
+        self.assertIn("Paired benchmark diagnostics", self.report_paths()[0].read_text())
+        self.assertEqual(self.calls, ["nflverse", "The Odds API"])
+
+    def test_fixed_seed_recomputes_the_same_decision(self):
+        self.captures()
+        self.update()
+        store = self.store()
+        args = (store, 1, "total", 1000, 77)
+        kwargs = {"search": "exhaustive", "optimization_simulations": 1000, "as_of": self.clock.isoformat()}
+        first, first_games = decide(*args, **kwargs)
+        second, second_games = decide(*args, **kwargs)
+        first.pop("optimization_seconds")
+        second.pop("optimization_seconds")
+        self.assertEqual(first, second)
+        self.assertEqual(first_games, second_games)
 
     def test_forced_identical_capture_keeps_resolved_request_record(self):
         self.captures()

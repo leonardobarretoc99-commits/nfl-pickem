@@ -8,15 +8,16 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from .cli import html_files, import_html
-from .decision import evaluate_slate, future_periods, validate_week
+from .decision import evaluate_slate, future_periods, search_simulations, validate_week
 from .domain import DataError, stamp, utc
 from .probability import current_quotes
 from .providers import fetch_odds, fetch_schedule, require_odds_key
-from .reports import decision_markdown
+from .reports import decision_markdown, decision_warnings
 from .state import historical_views, make_week
 
 YAHOO_SOURCES = {
@@ -184,6 +185,8 @@ def week_inputs(store, args, week, at):
     # Run the existing checks before any metered request.
     pending, edit = validate_week(store.league, view, args.objective, args.simulations,
                                   require_editable=False)
+    if edit:
+        search_simulations(len(edit), args.objective, args.search, args.optimization_simulations)
     return view, pending, edit
 
 
@@ -272,7 +275,7 @@ def run_identity(store, args, view, history, pending, quotes, version):
 
     inputs = {
         "league": asdict(store.league),
-        "model": [args.objective, args.simulations, args.seed, version],
+        "model": [args.objective, args.simulations, args.seed, args.search, args.optimization_simulations, version],
         "sources": source_ids(view),
         "history": [[prior.week, source_ids(prior)] for prior in history],
         "games": [[game.key, game.status, [[asdict(quote), sid] for quote, sid in quotes.get(game.key, [])]]
@@ -370,7 +373,8 @@ def run_update(store, args, database):
     if record is None:
         print(f"Optimization: running ({args.objective})", flush=True)
         overall, games = evaluate_slate(store, view, pending, edit, history, quotes, cutoff,
-                                        args.objective, args.simulations, args.seed, "live")
+                                        args.objective, args.simulations, args.seed, "live",
+                                        args.search, args.optimization_simulations)
         if any(utc(game["closes"]) <= utc() for game in games.values()):
             raise DataError("A game locked during evaluation. Refresh Group Picks and rerun update.")
         overall["update"] = {
@@ -387,6 +391,8 @@ def run_update(store, args, database):
         if any(utc(game["closes"]) <= utc() for game in games.values()):
             raise DataError("A game locked before report publication. Refresh Group Picks and rerun update.")
         print(f"Optimization: reused run {run_id}", flush=True)
+    for warning in decision_warnings(overall, games):
+        print(f"Warning: {warning}", file=sys.stderr)
     path = publish_report(args.report_dir, run_id, overall, games)
     print(f"Report: {path}")
     return 0

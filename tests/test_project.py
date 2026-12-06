@@ -15,7 +15,7 @@ from pickem.evaluate import field_count_pmf, settled_runs
 from pickem.opponents import train
 from pickem.probability import MarginModel, Quote
 from pickem.providers import parse_odds, schedule_rows
-from pickem.simulate import lookup, optimize, paired, rank_prob, simulate, tie_range
+from pickem.simulate import lookup, paired, rank_prob, simulate, tie_range
 from pickem.state import audit_inventory, make_week
 from pickem.store import Store
 from pickem.yahoo import BASE, parse
@@ -279,15 +279,7 @@ class SimulationTests(unittest.TestCase):
         self.assertGreater(((x - expected.sum()) ** 2) @ dependent,
                            ((x - expected.sum()) ** 2) @ independent)
 
-    def test_exhaustive_joint_optimization_and_paired_error(self):
-        class Tiny:
-            outcomes = np.empty((5, 2))
-            def hits(self, mask):
-                return mask
-            def values(self, mask, objective):
-                return np.array([[1, 0, 2, 1, 0], [2, 2, 2, 2, 2],
-                                 [1, 1, 1, 1, 1], [3, 0, 2, 1, 1]][mask])
-        self.assertEqual(optimize(Tiny(), "weekly", [0, 3]), (1, "exhaustive", 4))
+    def test_paired_error(self):
         self.assertEqual(paired(np.array([4, 3]), np.array([3, 2]))["mc_95"], [1.0, 1.0])
 
 

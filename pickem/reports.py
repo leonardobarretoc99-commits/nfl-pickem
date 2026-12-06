@@ -17,6 +17,21 @@ def local(timestamp):
     return datetime.fromisoformat(timestamp).astimezone(ZoneInfo("America/Mexico_City")).strftime("%b %d %H:%M")
 
 
+def decision_warnings(overall, games):
+    units = "picks" if overall["objective"] == "accuracy" else "payout units"
+    for name, metrics in overall["baselines"].items():
+        comparison = metrics.get("difference", {})
+        if comparison.get("benchmark_ahead"):
+            status = ("unadjusted 95% interval excludes zero" if comparison["excludes_zero"]
+                      else "inconclusive at unadjusted 95%")
+            yield (f"{name.title()} leads by {comparison['absolute_difference']:,.4f} {units} "
+                   f"in independent evaluation ({status}).")
+    for game, row in games.items():
+        if row.get("negative_increment"):
+            yield (f"{game}: switching {row['chosen']} to {row['alternative']} improves the evaluation "
+                   f"estimate by {-row['delta']['difference']:,.4f} {units}.")
+
+
 def decision_markdown(overall, games):
     o = overall
     m = o["selected_metrics"]
@@ -24,17 +39,26 @@ def decision_markdown(overall, games):
     preview = ("**Exploratory estimate. Preview mode permits unknown Yahoo capture times and "
                "indicative, untimed nflverse prices.**" if o["preview"] else
                "Projections reflect the captured league state and available pregame markets.")
+    search_detail = f"{o['search']} over {o['candidate_count']:,} candidates"
+    if "possible_combinations" in o:
+        search_detail = (f"{o['search']} · {o['candidate_count']:,} of {o['possible_combinations']:,} slates evaluated "
+                         f"· {o['search_simulations']:,} optimization simulations "
+                         f"· {o['optimization_seconds']:.2f}s optimization")
     lines = [title, "", preview, "",
              f"Simulated on {local(o['decision_at'])} Mexico City time. "
              f"Leo has {o['weekly_points']} weekly and {o['cumulative_points']} cumulative points. "
              f"Yahoo lists cumulative rank {o['cumulative_yahoo_rank']} in the imported standings.",
              "",
-             f"Objective **{o['objective']}** · {o['search']} over {o['candidate_count']:,} candidates · "
+             f"Objective **{o['objective']}** · {search_detail} · "
              f"{o['simulations']:,} evaluation simulations · "
              f"{o['historical_opponent_games']} completed league games for opponent training.",
-             "",
+             ""]
+    warnings = list(decision_warnings(o, games))
+    if warnings:
+        lines.extend(["**Independent evaluation warnings**", "", *(f"- {warning}" for warning in warnings), ""])
+    lines.extend([
              "| Plan | Weekly 1st | Weekly 2nd | Season 1st | Season 2nd | Weekly EV | Season EV | Later weekly EV | Total EV |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"])
 
     def summary(label, row):
         values = [pct(row[k]) for k in ("weekly_first", "weekly_second", "season_first", "season_second")]
@@ -44,6 +68,22 @@ def decision_markdown(overall, games):
     lines.append(summary("Selected slate", m))
     for name, row in o["baselines"].items():
         lines.append(summary(name.title(), row))
+    if any("benchmark_value" in row.get("difference", {}) for row in o["baselines"].values()):
+        units = "expected correct picks" if o["objective"] == "accuracy" else "expected payout"
+        lines.extend(["", "## Paired benchmark diagnostics", "",
+                      f"Active objective in {units}. Deltas are selected minus benchmark. "
+                      "Intervals are individual, unadjusted 95% Monte Carlo diagnostics conditional on the model. "
+                      "They measure simulation error only and were used for reporting.",
+                      "",
+                      "| Benchmark | Selected | Benchmark value | Absolute difference | Paired 95% interval | Interval excludes zero | Result |",
+                      "|---|---:|---:|---:|---:|---|---|"])
+        for name, metrics in o["baselines"].items():
+            row = metrics["difference"]
+            low, high = row["mc_95"]
+            excludes_zero = "Yes" if row["excludes_zero"] else "No"
+            lines.append(f"| {name.title()} | {row['selected_value']:,.4f} | {row['benchmark_value']:,.4f} | "
+                         f"{row['absolute_difference']:,.4f} | [{low:+,.4f}, {high:+,.4f}] | "
+                         f"{excludes_zero} | {row['classification']} |")
     lines.extend(["", "## Game decisions", "",
                   "The alternatives change one pick while holding all other current choices fixed. "
                   "Intervals measure paired Monte Carlo error. The two stress scenarios also change "
@@ -74,7 +114,12 @@ def decision_markdown(overall, games):
         if not favorite:
             low_cover, high_cover = row["underdog_cover_range"]
         book_estimates = f"{pct(low_cover)}–{pct(high_cover)} · {row['books']}"
-        robust = ("robust under tested scenarios" if row["robust"] else "marginal") if is_chosen else "alternative"
+        if not is_chosen:
+            robust = "alternative"
+        elif row.get("negative_increment"):
+            robust = "switch leads in evaluation"
+        else:
+            robust = "robust under tested scenarios" if row["robust"] else "marginal"
         label = f"**{name}**" if is_chosen else name
         return ("| " + " | ".join((label, yahoo, book, pct(cover), pct(loss), pct(probabilities[2]),
                                     pct(public), pct(field), book_estimates, delta, stress, robust, local(row["closes"]))) + " |")

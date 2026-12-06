@@ -59,6 +59,10 @@ def cli_parser():
         command.add_argument("--objective", choices=("accuracy", "weekly", "season", "total"), default="total")
         command.add_argument("--simulations", type=int, default=12000)
         command.add_argument("--seed", type=int, default=9345)
+        command.add_argument("--search", choices=("auto", "exhaustive", "coordinate"), default="auto",
+                             help="Payout search policy (default: auto)")
+        command.add_argument("--optimization-simulations", type=int,
+                             help="Training draws for payout search (default: 6000)")
     update.add_argument("--inbox", type=Path, help="Browser-save folder (default: inbox beside the database)")
     update.add_argument("--report-dir", type=Path, default=Path("reports"))
     update.add_argument("--odds-max-age-minutes", type=int, default=60,
@@ -259,16 +263,19 @@ def dispatch(store, args):
         return update(store, args)
     elif args.command == "decide":
         from .decision import decide
-        from .reports import decision_markdown
+        from .reports import decision_markdown, decision_warnings
         if args.as_of and args.week is None:
             raise DataError("Supply --week with --as-of to identify the scoring period for replay")
         week = store.league.check_week(args.week or store.active_week())
         overall, games = decide(store, week, args.objective, args.simulations, args.seed, preview=args.preview,
-                                as_of=args.as_of)
+                                as_of=args.as_of, search=args.search,
+                                optimization_simulations=args.optimization_simulations)
         if not args.preview and not args.as_of and any(utc(g["closes"]) <= utc() for g in games.values()):
             raise DataError("A game locked during evaluation. Refresh Group Picks and rerun the current slate.")
         run_id = store.save_run(week, overall["decision_at"], args.objective, overall, games)
         result = {**overall, "run_id": run_id, "games": games}
+        for warning in decision_warnings(overall, games):
+            print(f"Warning: {warning}", file=sys.stderr)
         output(json.dumps(result, indent=2) if args.json else decision_markdown(overall, games), args.output)
     elif args.command == "score-runs":
         from .evaluate import settled_runs
