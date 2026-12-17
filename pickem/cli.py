@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import time
 
@@ -54,7 +55,9 @@ def cli_parser():
     sub.add_parser("events")
     recommend = commands.add_parser("decide", help="Evaluate the remaining open slate")
     update = commands.add_parser("update", help="Ingest Yahoo captures, refresh providers and save a live report")
+    opponent_models = ("legacy", "pooled-history")
     for command in (recommend, update):
+        command.add_argument("--opponent-model", choices=opponent_models, default="legacy")
         command.add_argument("--week", type=int)
         command.add_argument("--objective", choices=("accuracy", "weekly", "season", "total"), default="total")
         command.add_argument("--simulations", type=int, default=12000)
@@ -63,6 +66,7 @@ def cli_parser():
                              help="Payout search policy (default: auto)")
         command.add_argument("--optimization-simulations", type=int,
                              help="Training draws for payout search (default: 6000)")
+    update.add_argument("--relevance-threshold", type=relevance_threshold, default=0.05)
     update.add_argument("--inbox", type=Path, help="Browser-save folder (default: inbox beside the database)")
     update.add_argument("--report-dir", type=Path, default=Path("reports"))
     update.add_argument("--odds-max-age-minutes", type=int, default=60,
@@ -78,6 +82,8 @@ def cli_parser():
     enroll.add_argument("--seed", type=int, default=9345)
     enroll.add_argument("--search", choices=("auto", "exhaustive", "coordinate"), default="auto")
     enroll.add_argument("--optimization-simulations", type=int)
+    enroll.add_argument("--compare-from", type=int, metavar="COHORT",
+                        help="Start a paired original/challenger optimizer comparison using a started cohort's settings")
     settlement = actions.add_parser("settle", help="Settle and report from stored sources without network requests")
     settlement.add_argument("--through", type=int)
     settlement.add_argument("--report-dir", type=Path, default=Path("reports"))
@@ -94,7 +100,37 @@ def cli_parser():
     evaluate.add_argument("--json", action="store_true")
     scores = commands.add_parser("score-runs", help="Grade saved live policies after Yahoo settles the week")
     scores.add_argument("--output", type=Path)
+    opponents = commands.add_parser("opponents", help="Evaluate and track opponent forecasts locally")
+    opponent_actions = opponents.add_subparsers(dest="opponent_action", required=True)
+    opponent_actions.add_parser("enable", help="Install the additive opponent forecast ledger")
+    for name in ("research", "report", "settle"):
+        action = opponent_actions.add_parser(name)
+        action.add_argument("--through", type=int)
+        action.add_argument("--report-dir", type=Path, default=Path("reports"))
+        if name == "research":
+            action.add_argument("--mode", choices=("strict", "retrospective", "closing"), default="strict")
+            action.add_argument("--json", action="store_true")
+            action.add_argument("--output", type=Path)
+    impact = opponent_actions.add_parser("impact", help="Compare optimizer decisions using stored inputs")
+    impact.add_argument("--week", type=int, required=True)
+    impact.add_argument("--as-of", required=True)
+    impact.add_argument("--objective", choices=("accuracy", "weekly", "season", "total"), default="total")
+    impact.add_argument("--search", choices=("auto", "exhaustive", "coordinate"), default="auto")
+    impact.add_argument("--optimization-simulations", type=int)
+    impact.add_argument("--simulations", type=int, default=12000)
+    impact.add_argument("--seeds", type=int, nargs="+", default=[9345, 9347, 9349])
+    impact.add_argument("--report-dir", type=Path, default=Path("reports"))
+    impact.add_argument("--relevance-threshold", type=relevance_threshold, default=0.05)
     return root
+
+
+def relevance_threshold(value):
+    from argparse import ArgumentTypeError
+
+    threshold = float(value)
+    if not 0 < threshold <= 1:
+        raise ArgumentTypeError("Use a probability greater than zero and at most one")
+    return threshold
 
 
 def html_files(paths):
@@ -273,6 +309,9 @@ def dispatch(store, args):
             """, (*store.identity, utc().isoformat(timespec="microseconds")))
             for row in rows:
                 print(row["event_id"], row["game_key"], row["kickoff"])
+    elif args.command == "opponents":
+        from .opponent_workflow import command
+        return command(store, args)
     elif args.command == "strategy":
         from .strategy import strategy_command
         return strategy_command(store, args)
@@ -287,7 +326,8 @@ def dispatch(store, args):
         week = store.league.check_week(args.week or store.active_week())
         overall, games = decide(store, week, args.objective, args.simulations, args.seed, preview=args.preview,
                                 as_of=args.as_of, search=args.search,
-                                optimization_simulations=args.optimization_simulations)
+                                optimization_simulations=args.optimization_simulations,
+                                opponent_model=args.opponent_model)
         if not args.preview and not args.as_of and any(utc(g["closes"]) <= utc() for g in games.values()):
             raise DataError("A game locked during evaluation. Refresh Group Picks and rerun the current slate.")
         run_id = store.save_run(week, overall["decision_at"], args.objective, overall, games)
@@ -312,12 +352,14 @@ def main(argv=None):
     args = cli_parser().parse_args(argv)
     store = None
     try:
-        store = Store(args.db, load_league(args.config))
+        open_store = (Store.readonly if args.command == "opponents" and
+                      args.opponent_action in ("research", "impact", "report") else Store)
+        store = open_store(args.db, load_league(args.config))
         return dispatch(store, args)
     except KeyboardInterrupt:
         print("Stopped")
         return 130 if args.command == "update" else 0
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, sqlite3.Error) as exc:
         print(f"pickem: {exc}", file=sys.stderr)
         return 1
     finally:

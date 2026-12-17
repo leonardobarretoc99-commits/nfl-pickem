@@ -29,10 +29,10 @@ FINAL_GROUP = (group().replace(b"<td>Phi</td><td></td>", b"<td class='yspNflPick
                .replace(b"<td>--</td>", b"<td class='incorrect'>GB</td>"))
 
 
-def spread_only(week=1, late=PHI_KICKOFF, phi_line=2.5):
+def spread_only(week=1, late=PHI_KICKOFF, phi_line=2.5, *, early=KC_KICKOFF, middle=BUF_KICKOFF):
     boxes = []
-    for fav, dog, line, kickoff in (("KC", "BAL", 3.5, KC_KICKOFF),
-                                    ("BUF", "NYJ", 3, BUF_KICKOFF),
+    for fav, dog, line, kickoff in (("KC", "BAL", 3.5, early),
+                                    ("BUF", "NYJ", 3, middle),
                                     ("PHI", "GB", phi_line, late)):
         at = kickoff.astimezone(ZoneInfo("America/New_York"))
         meridian = at.strftime("%p").lower()
@@ -45,7 +45,7 @@ def spread_only(week=1, late=PHI_KICKOFF, phi_line=2.5):
             + "".join(boxes)).encode()
 
 
-def schedule_csv(*, final=False, overlap=False, before_first=False):
+def schedule_csv(*, final=False, overlap=False, before_first=False, paired_week_two=False):
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(("game_id", "season", "game_type", "week", "gameday", "gametime", "away_team",
@@ -66,7 +66,11 @@ def schedule_csv(*, final=False, overlap=False, before_first=False):
     game(2024, 1, "KC", "BAL", KC_KICKOFF, None if before_first else (21, 28), 3.5)
     game(2024, 1, "BUF", "NYJ", BUF_KICKOFF, None if before_first else (21, 24))
     game(2024, 1, "PHI", "GB", PHI_KICKOFF, (17, 21) if final else None, 2.5)
-    for week in range(2, 19):
+    if paired_week_two:
+        game(2024, 2, "KC", "BAL", KC_KICKOFF + timedelta(weeks=1), line=3.5)
+        game(2024, 2, "BUF", "NYJ", BUF_KICKOFF + timedelta(weeks=1), line=3)
+        game(2024, 2, "PHI", "GB", PHI_KICKOFF + timedelta(weeks=1), line=2.5)
+    for week in range(3 if paired_week_two else 2, 19):
         game(2024, week, "NYJ", "MIA", PHI_KICKOFF + timedelta(weeks=week - 1))
     if overlap:
         game(2024, 2, "DEN", "SEA", PHI_KICKOFF - timedelta(days=1))
@@ -265,6 +269,82 @@ season = [6500, 3000]
         reports = list(self.reports.glob("prospective-*.md"))
         self.assertTrue(any("| 1 | actual | 2 | 2" in report.read_text() for report in reports))
 
+    def test_pinned_pair_reuses_decisions_after_report_failure(self):
+        from pickem.domain import stamp
+        from pickem.policy_archive import ORIGINAL, archived_policy
+        from pickem.strategy import POLICIES, implementation_version
+        from pickem.strategy_report import markdown
+        from pickem.strategy_store import cohorts, pick_history, versions
+
+        old = archived_policy(ORIGINAL)
+        native = implementation_version()
+
+        def clock(value=None):
+            return self.clock if value is None else utc(value)
+
+        for module in ("pickem.store", "pickem.strategy", "pickem.strategy_store", old.__name__, old.ledger.__name__):
+            self.enterContext(patch(f"{module}.utc", side_effect=clock))
+            if module != "pickem.store":
+                self.enterContext(patch(f"{module}.stamp", side_effect=lambda value=None: stamp(clock(value))))
+        self.clock = KC_KICKOFF - timedelta(hours=4)
+        self.feed = schedule_csv(before_first=True, paired_week_two=True)
+        self.market_games.extend([
+            (KC_KICKOFF, "Kansas City Chiefs", "Baltimore Ravens", 3.5),
+            (BUF_KICKOFF, "Buffalo Bills", "New York Jets", 3),
+        ])
+        self.captures(picks=group(marked=False).replace(b">Bal</td><td>Buf</td>", b">--</td><td>--</td>"),
+                      weekly=performance(points=0))
+        with patch("pickem.strategy.implementation_version", return_value=ORIGINAL):
+            code, output = self.cli("strategy", "enroll", "--start-week", "1", "--confirm-prizes",
+                                    "--optimization-simulations", "1000")
+        self.assertEqual(code, 0, output)
+        self.update("--week", "1", contains="Prospective cohort 1 recorded 21 new decisions")
+
+        week = timedelta(weeks=1)
+        self.clock += week
+        self.feed = schedule_csv(final=True, paired_week_two=True)
+        self.market_games = [(kickoff + week, home, away, spread) for kickoff, home, away, spread in self.market_games]
+        self.save("week-one-final.html", FINAL_GROUP)
+        self.captures(picks=group(marked=False, cycle=2).replace(b">Bal</td><td>Buf</td>", b">--</td><td>--</td>"),
+                      weekly=performance(points=2), distribution=False)
+        self.save("saved TAB .htm", spread_only(2, PHI_KICKOFF + week, early=KC_KICKOFF + week, middle=BUF_KICKOFF + week))
+        code, output = self.cli("strategy", "enroll", "--start-week", "2", "--compare-from", "1", "--confirm-prizes")
+        self.assertEqual(code, 0, output)
+
+        def interrupted_report(store, cohort, through, cutoff):
+            if cohort["id"] == 2:
+                raise KeyError("highest cover")
+            return markdown(store, cohort, through, cutoff)
+
+        with patch("pickem.strategy_report.markdown", side_effect=interrupted_report):
+            self.update("--week", "2", contains="Prospective tracking incomplete: 'highest cover'")
+        store = self.store()
+        original, pair = cohorts(store)
+        self.assertEqual([original["code_version"], pair["code_version"]], [ORIGINAL, native])
+        self.assertEqual([row["policy"] for row in versions(store, original)], list(POLICIES))
+        self.assertEqual([row["policy"] for row in versions(store, pair)], ["optimizer", "opponent challenger"])
+        self.assertEqual(pair["opening_points"], 2)
+        self.assertFalse(list(self.reports.glob("prospective-*-cohort2-*.md")))
+        prior = pick_history(store, pair, 2)
+        self.assertEqual(len(prior), 6)
+        self.assertTrue(all(row["status"] == "eligible" and row["inputs"]["prior"] == 2 for row in prior))
+
+        self.clock += timedelta(seconds=1)
+        previous_calls = list(self.calls)
+        output = self.update("--week", "2", contains="Prospective cohort 2 recorded 0 new decisions")
+        self.assertIn("Prospective cohort 1 recorded 0 new decisions", output)
+        self.assertNotIn("Prospective tracking incomplete", output)
+        self.assertEqual(self.calls, previous_calls)
+        self.assertEqual(pick_history(store, pair, 2), prior)
+        [path] = self.reports.glob("prospective-*-cohort2-*.md")
+        report = path.read_text()
+        self.assertIn("| opponent challenger | 3 | 3 |", report)
+        self.assertIn("| opponent challenger | optimizer | 0 | 0 | 0 | 0 |", report)
+        self.assertIn("| optimizer | actual | 0 | 0 | 0 | 0 |", report)
+        self.assertNotIn("highest cover", report)
+        original_reports = list(self.reports.glob("prospective-*-cohort1-*.md"))
+        self.assertTrue(any("| national majority | highest cover |" in p.read_text() for p in original_reports))
+
     def test_auto_detection_normalizes_playoff_period(self):
         first_playoff_kickoff = PHI_KICKOFF + timedelta(weeks=18)
         self.clock = first_playoff_kickoff + timedelta(minutes=1)
@@ -332,6 +412,46 @@ season = [6500, 3000]
         self.clock += timedelta(minutes=15)
         self.update("--odds-max-age-minutes", "10", contains="captured snapshot")
         self.assertEqual(self.calls, ["nflverse", "The Odds API", "The Odds API"])
+
+    def test_opponent_tracking_and_explicit_challenger_preserve_update_workflow(self):
+        from pickem.opponent_ledger import installed
+        from pickem.domain import stamp
+
+        self.enterContext(patch("pickem.store.utc", side_effect=lambda value=None:
+                                self.clock if value is None else utc(value)))
+        self.enterContext(patch("pickem.opponent_ledger.stamp", side_effect=lambda value=None:
+                                stamp(self.clock if value is None else value)))
+        self.captures()
+        code, output = self.cli("opponents", "enable")
+        self.assertEqual(code, 0, output)
+        self.assertTrue(installed(self.store()))
+        self.update(contains="Opponent forecasts for 1 editable game: 1 recorded, 0 reused")
+        self.assertTrue(list(self.reports.glob("opponents-rivals-*.md")))
+        self.clock += timedelta(minutes=2)
+        self.update("--opponent-model", "pooled-history")
+        output = self.update("--opponent-model", "pooled-history", contains="Optimization: reused run")
+        self.assertIn("no new forecasts needed. Reused eligible forecasts for the editable game.", output)
+        models = [json.loads(row["metadata_json"])["opponent_model"] for row in self.run_rows()]
+        self.assertEqual([model["name"] for model in models], ["legacy", "pooled-history"])
+        self.assertIn("legacy until two prior periods", models[1]["fallback"])
+        self.assertEqual(self.calls, ["nflverse", "The Odds API"])
+        [forecast] = self.store().query("SELECT * FROM opponent_forecasts")
+        predictions = json.loads(forecast["payload"])["predictions"]
+        self.assertEqual(len(predictions), LEAGUE.participants - 1)
+        self.assertTrue(all({"legacy", "pooled-history", "submission"} <= picks.keys()
+                            for picks in predictions.values()))
+        self.assertLessEqual(forecast["cutoff"], forecast["recorded_at"])
+        self.assertLess(forecast["recorded_at"], forecast["lock_at"])
+
+    def test_opponent_tracking_reports_missing_forecast_when_lock_cannot_be_validated(self):
+        self.enterContext(patch("pickem.store.utc", side_effect=lambda value=None:
+                                self.clock if value is None else utc(value)))
+        self.captures()
+        self.assertEqual(self.cli("opponents", "enable")[0], 0)
+        with patch("pickem.opponent_forecast.deadlines", return_value={}):
+            output = self.update(contains="1 without an eligible forecast")
+        self.assertNotIn("no new forecasts needed", output)
+        self.assertFalse(self.store().query("SELECT * FROM opponent_forecasts"))
 
     def test_search_settings_separate_runs_and_preserve_independent_evaluation(self):
         self.captures()

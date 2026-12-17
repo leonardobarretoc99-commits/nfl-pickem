@@ -52,7 +52,7 @@ def as_mask(choices):
     return sum((int(choice) << i) for i, choice in enumerate(choices))
 
 
-def baselines(games, markets, field, my_pick_set):
+def baselines(games, markets, field, my_pick_set, selections=None):
     correct, national, league, contrarian, line, existing = [], [], [], [], [], []
     opponents = [pid != my_pick_set for pid in field.pids]
     for game in games:
@@ -60,8 +60,8 @@ def baselines(games, markets, field, my_pick_set):
         a, b, push = model["probabilities"]
         best = a < b
         public = game.national_fav if game.national_fav is not None else 0.5
-        crowd = float(np.average(field.choices(game.national_fav)[opponents],
-                                 weights=field.submitted[opponents]))
+        favorite = selections[game.key] if selections is not None else field.choices(game.national_fav)
+        crowd = float(np.average(favorite[opponents], weights=field.submitted[opponents]))
         correct.append(best)
         national.append(public < 0.5 if public != 0.5 else best)
         league.append(crowd < 0.5)
@@ -117,19 +117,21 @@ def search_simulations(width, objective, search, requested_n):
 
 
 def decide(store, week, objective="total", n=16000, seed=9345, *, preview=False, as_of=None,
-           search="auto", optimization_simulations=None):
+           search="auto", optimization_simulations=None, opponent_model="legacy"):
     clock = utc(as_of)
-    view = make_week(store, week, as_of, clock=clock)
+    available = clock if opponent_model != "legacy" else None
+    observed = available if available is not None else as_of
+    view = make_week(store, week, observed, clock=clock, available_by=available)
     pending, edit = validate_week(store.league, view, objective, n, preview=preview)
-    history = list(historical_views(store, week, as_of))
-    quote_map = current_quotes(store, clock)
+    history = list(historical_views(store, week, observed, available_by=available))
+    quote_map = current_quotes(store, clock, available_by=available)
     mode = "preview" if preview else "replay" if as_of else "live"
     return evaluate_slate(store, view, pending, edit, history, quote_map, clock, objective, n, seed, mode,
-                          search, optimization_simulations)
+                          search, optimization_simulations, opponent_model)
 
 
 def evaluate_slate(store, view, pending, edit, history, quote_map, clock, objective, n, seed, mode,
-                   search="auto", optimization_simulations=None):
+                   search="auto", optimization_simulations=None, opponent_model="legacy", forecast=None):
     league = store.league
     week = view.week
     preview = mode == "preview"
@@ -141,17 +143,27 @@ def evaluate_slate(store, view, pending, edit, history, quote_map, clock, object
     market = fit_from_store(store, view.schedule, league.season)
     prices = {g.key: at_yahoo(market, g, quote_map.get(g.key, []), preview) for g in pending}
     future = list(future_periods(store, view))
-    baselines_mask = baselines(edit, prices, field, league.my_pick_set)
+    model_metadata = {"name": opponent_model, "version": "legacy-24/v1", "cutoff": stamp(clock),
+                      "training_periods": [prior.week for prior in history], "prior_strength": 24}
+    simulator_options = {}
+    if opponent_model != "legacy":
+        from .opponent_forecast import build_forecast
+        forecast = forecast or build_forecast(store, view, edit, history, prices, clock,
+                                               names=(opponent_model,), field=field)
+        model_metadata.update(forecast.metadata)
+        simulator_options["selections"] = forecast.selections(opponent_model, field)
+    selections = simulator_options.get("selections")
+    baselines_mask = baselines(edit, prices, field, league.my_pick_set, selections)
     train_n = search_simulations(len(edit), objective, search, optimization_simulations)
     started = perf_counter()
     if objective == "accuracy":
         selected, method, searched = baselines_mask["highest cover"], "exact marginal probabilities", 1
     else:
-        training = simulate(league, view, pending, prices, field, future, train_n, seed)
+        training = simulate(league, view, pending, prices, field, future, train_n, seed, **simulator_options)
         selected, method, searched = optimize(training, objective, list(baselines_mask.values()), search=search)
         del training
     optimization_seconds = perf_counter() - started
-    evaluate = simulate(league, view, pending, prices, field, future, n, seed + 1)
+    evaluate = simulate(league, view, pending, prices, field, future, n, seed + 1, **simulator_options)
     hits = evaluate.hits(selected)
     objective_values = evaluate.values(hits, objective)
     strategies = {}
@@ -165,7 +177,7 @@ def evaluate_slate(store, view, pending, edit, history, quote_map, clock, object
                             "difference": benchmark_comparison(objective_values, evaluate.values(random_hits, objective))}
     tests = {}
     for stress in (-1, 1):
-        stressed = simulate(league, view, pending, prices, field, future, n, seed + 1, stress=stress)
+        stressed = simulate(league, view, pending, prices, field, future, n, seed + 1, stress=stress, **simulator_options)
         own_values = stressed.values(stressed.hits(selected), objective)
         tests[stress] = [
             paired(own_values, stressed.values(stressed.hits(selected ^ (1 << i)), objective))["difference"]
@@ -177,7 +189,8 @@ def evaluate_slate(store, view, pending, edit, history, quote_map, clock, object
         alt = evaluate.hits(selected ^ (1 << i))
         result = paired(objective_values, evaluate.values(alt, objective))
         is_dog = bool(selected & (1 << i))
-        crowd = np.average(field.choices(game.national_fav)[opponents], weights=field.submitted[opponents])
+        favorite = selections[game.key] if selections is not None else field.choices(game.national_fav)
+        crowd = np.average(favorite[opponents], weights=field.submitted[opponents])
         stress_range = [tests[-1][i], tests[1][i]]
         games[game.key] = {
             **prices[game.key], "favorite": game.favorite, "underdog": game.underdog,
@@ -194,7 +207,7 @@ def evaluate_slate(store, view, pending, edit, history, quote_map, clock, object
     overall = {
         "season": league.season, "league_id": league.id, "league_name": league.name,
         "week": week, "decision_at": stamp(clock), "preview": preview, "objective": objective,
-        "mode": mode,
+        "mode": mode, "opponent_model": model_metadata,
         "source_ids": {kind: getattr(view, kind)["id"] if getattr(view, kind) else None
                        for kind in ("group", "performance", "distribution", "schedule")},
         "observed_at": {kind: getattr(view, kind)["observed_at"] if getattr(view, kind) else None

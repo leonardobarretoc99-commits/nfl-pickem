@@ -5,7 +5,7 @@ from collections import defaultdict
 from . import strategy_store as ledger
 from .domain import stamp
 from .evaluate import losses
-from .strategy import CONFLICTS, eligible_team, frozen_picks, period_ready, point_in_time
+from .strategy import CONFLICTS, eligible_team, frozen_picks, lock_deadlines, period_ready, point_in_time
 
 
 def rank_range(points, rivals):
@@ -25,7 +25,8 @@ def performance(store, cohort, through, cutoff):
     periods = defaultdict(dict)
     for key, result in results.items():
         periods[result["week"]][key] = result
-    policies = {row["policy"]: frozen_picks(store, row["id"]) for row in ledger.versions(store, cohort)}
+    versions = {row["policy"]: row["id"] for row in ledger.versions(store, cohort)}
+    policies = {name: frozen_picks(store, version) for name, version in versions.items()}
     totals = {name: cohort["opening_points"] for name in (*policies, "actual")}
     rows, warnings = [], []
     points = defaultdict(dict)
@@ -37,6 +38,8 @@ def performance(store, cohort, through, cutoff):
         view = None
         if store.latest("group", week, as_of=cutoff, available_by=cutoff):
             view = point_in_time(store, week, cutoff)
+        current = week == through and view is not None
+        deadlines = lock_deadlines(store, view, results) if current else {}
         ready = view is not None and period_ready(view, games)
         comparable = view is not None and not any(code in CONFLICTS for code, _ in view.issues) and all(
             game.status not in ("graded", "push") or games.get(game.key, {}).get("status") == "confirmed"
@@ -49,6 +52,15 @@ def performance(store, cohort, through, cutoff):
                 warnings.append(f"Week {week} {key}: lock unresolved. Selection and coverage are provisional.")
         for name in totals:
             selections = policies.get(name, {})
+            archived = None
+            if current and name in versions:
+                archived = 0
+                for key, lock in deadlines.items():
+                    if not lock:
+                        continue
+                    pick = (selections[key] if key in selections else
+                            ledger.latest_pick(store, versions[name], key, lock))
+                    archived += pick is not None and ledger.eligible_pick(pick, lock)
             correct = picked = missing = pushes = incorrect = 0
             expected, forecasts_count = 0.0, 0
             for key, result in games.items():
@@ -104,10 +116,13 @@ def performance(store, cohort, through, cutoff):
                          "missing": missing, "pushes": pushes, "incorrect": incorrect, "expected": expected,
                          "forecast_count": forecasts_count, "week_rank": weekly_rank, "total_rank": cumulative_rank,
                          "weekly_prize": weekly_prize, "season_prize": season_prize,
-                         "yahoo_week": yahoo_week, "yahoo_total": yahoo_cumulative})
+                         "yahoo_week": yahoo_week, "yahoo_total": yahoo_cumulative,
+                         "archived": archived, "slate_size": len(view.games) if current else None})
         cumulative_ready &= ready
     pairs = []
-    for reference in ("optimizer", "highest cover", "actual"):
+    primary = "optimizer" if "optimizer" in policies else next(iter(policies), None)
+    references = dict.fromkeys(name for name in (primary, "highest cover", "actual") if name in totals)
+    for reference in references:
         for name in totals:
             if name == reference:
                 continue
@@ -141,9 +156,12 @@ def markdown(store, cohort, through, cutoff):
            "Each policy replaces the actual entry against the same observed opponents. Prize columns "
            "are conditional on configured rules and possible ties. They represent neither simulated EV nor verified payments.",
            "Points and coverage can be partial until settlement is complete.", ""]
+    if comparison := config.get("comparison"):
+        out.append(f"Paired optimizer comparison from cohort {comparison['parent']}. Both versions "
+                   f"opened from performance snapshot {cohort['opening_snapshot']} and use separate hypothetical points.")
     out.extend(f"- {warning}" for warning in warnings)
     out.extend(["", "## Weekly and cumulative trajectory", "",
-                "| Week | Policy | Points | Cumulative | Picks | Missing | Push games | ATS accuracy | Expected points (covered forecasts) | Week rank range | Cumulative rank range | Yahoo week / cumulative rank | Weekly prize range | Season prize range |",
+                "| Week | Policy | Points | Cumulative | Picks at lock | Missing at lock | Push games | ATS accuracy | Expected points (covered forecasts) | Week rank range | Cumulative rank range | Yahoo week / cumulative rank | Weekly prize range | Season prize range |",
                 "|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|---|---|"])
     for row in rows:
         eligible = row["points"] + row["incorrect"]
@@ -153,6 +171,12 @@ def markdown(store, cohort, through, cutoff):
                    f"| {row['missing']} | {row['pushes']} | {accuracy} | {expected} | {span(row['week_rank'])} "
                    f"| {span(row['total_rank'])} | {row['yahoo_week'] or '—'} / {row['yahoo_total'] or '—'} "
                    f"| {span(row['weekly_prize'])} | {span(row['season_prize'])} |")
+    coverage = [row for row in rows if row["archived"] is not None]
+    if coverage:
+        out.extend(["", f"## Week {through} archived selections", "",
+                    "Includes eligible selections for games still open and eligible frozen selections.",
+                    "", "| Policy | Eligible selections | Slate games |", "|---|---:|---:|"])
+        out.extend(f"| {row['policy']} | {row['archived']} | {row['slate_size']} |" for row in coverage)
     out.extend(["", "## Paired results", "",
                 "Common games require both policies to have a valid pick and exclude pushes. "
                 "The tracked points delta also reflects missing decisions. Results are descriptive.",

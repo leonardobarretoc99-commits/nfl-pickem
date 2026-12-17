@@ -103,7 +103,7 @@ Run the same command again first. Imported observations and provider snapshots a
 
 Model runs and their game records are saved together. The report is published after rendering succeeds, with a unique UTC timestamp and run identifier. When validated inputs still match, a rerun reuses the saved run and can publish a missing report. If the slate or prices have changed, the rerun can create a new model run. Earlier reports and observations remain available. Runs with no editable games skip odds and report generation.
 
-Lock and request files live beside the SQLite database. Keep them with the database during recovery. Run manual capture and ingestion commands separately from an active update. A schedule or Yahoo capture can lag a real game result, and the Odds API may omit valid pregame coverage. The command reports detected gaps and uses the captured state for the decision. There is no database schema migration.
+Lock and request files live beside the SQLite database. Keep them with the database during recovery. Run manual capture and ingestion commands separately from an active update. A schedule or Yahoo capture can lag a real game result, and the Odds API may omit valid pregame coverage. The command reports detected gaps and uses the captured state for the decision. The standard decision path requires no new schema.
 
 ## Prospective strategy tracking
 
@@ -120,11 +120,13 @@ python -m pickem strategy settle --through 12
 
 The first update needs fresh Group Picks, Spread Only, and Weekly Performance for the starting slate, plus a stored and reconciled final Group Picks capture for the preceding period when starting after week 1. Save and ingest the preceding period's final Group Picks if needed. Enrollment stays staged until these checks pass before the first lock. If that boundary is missed, enroll for a later period. Older runs and retrospective evaluations are excluded from the cohort.
 
-Enrollment pins the league configuration, objective, optimizer settings, seed, and strategy code digest. Optional enrollment flags are `--objective`, `--search`, `--seed`, and `--optimization-simulations`. Later update flags control the ordinary recommendation. Changing strategy code requires a new prospective cohort for new selections. A recorded cohort can still be settled under its original league configuration. One Random trajectory uses the seed, version, and game identity.
+Enrollment pins the league configuration, objective, optimizer settings, seed, and strategy code digest. Optional enrollment flags are `--objective`, `--search`, `--seed`, and `--optimization-simulations`. Later update flags control the ordinary recommendation. The original cohort can still run under the archived implementation shipped with v0.5.0. A recorded cohort can be settled under its original league configuration. New or revised policies require separate enrollment. One Random trajectory uses the seed, version, and game identity.
 
 A decision is eligible only after the ledger records it durably and before the game's validated lock. Prospective tracking requires the selected Yahoo Spread Only and nflverse schedule captures to agree on kickoff. Missing or conflicting timing evidence keeps the selection provisional and blocks new picks for that game. Once reconciled, an earlier lock can invalidate a frozen pick for scoring, while a later kickoff does not reopen a lock already reconciled and recorded. The original decision stays in the ledger. The source cutoff excludes captures imported afterward. The optimizer uses the same eligibility rule as settlement and reporting when it uses frozen picks for locked games. An unconfirmed batch left after interruption cannot count, and an update can retry while affected games remain open.
 
 The separate `prospective-*.md` report covers the weekly trajectory, current point-based rank ranges, coverage, market calibration, and paired point differences. Incomplete settlement produces provisional points or rankings. Prize ranges use the configured awards and the possible placing within unresolved ties. They do not represent verified payments. Missing decisions score zero and are counted separately from incorrect picks. ATS accuracy excludes pushes and missing picks. The comparisons hold opponents' observed behavior fixed. Results over a handful of scoring periods are descriptive.
+
+The archived selections table includes eligible pre-lock picks for the latest period. The trajectory's picks and misses count games processed at lock. Paired comparisons use the policies enrolled in each cohort. If report publication fails after decisions were recorded, run `python -m pickem strategy settle --through WEEK` with the applicable week to regenerate reports from stored data.
 
 The tracker reuses stored inputs and requests no additional sportsbook data. A fault in tracking leaves the ordinary decision report available. Run `strategy settle` after importing final captures to settle without network requests. Corrections generate new settlement evidence while preserving earlier decisions and reports. The tracker never fabricates missing predictions or imports earlier research into prospective standings.
 
@@ -137,3 +139,44 @@ sqlite3 data/pool.sqlite ".backup 'data/pool-before-prospective.sqlite'"
 ```
 
 Keep the backup and the original league configuration private. Confirm the backup opens before enrolling. The migration leaves the existing decision tables in place. If rollback is needed, stop writers, preserve the current database and its sidecars, and restore the backup to a separate path first. Validate that copy before using it as the operational database. Restoring a backup reverts database writes made since the backup.
+
+## Opponent forecasts
+
+The standard commands use the original opponent model. To evaluate a challenger decision explicitly, add `--opponent-model pooled-history` to `update` or `decide`. The flag changes the probabilities of editable opponent picks for that scoring period. The run records the selected model, training cutoff and configuration.
+
+For automatic opponent forecast tracking, make the database backup described below and run `python -m pickem opponents enable` once. Future updates record forecasts and write separate aggregate, individual and rival reports to the report directory. The rival display defaults to 5% and supports `update --relevance-threshold 0.10`. Historical research and the independent decision comparison run separately and require only stored inputs.
+
+The update reports how many eligible opponent forecasts were recorded or reused. If a revision is ineligible, the status specifies whether an older eligible forecast still covers the game or coverage is missing.
+
+```sh
+python -m pickem opponents research --mode strict
+python -m pickem opponents research --mode retrospective
+python -m pickem opponents research --mode closing
+python -m pickem opponents impact --week 15 --as-of 2026-12-17T17:32:05Z
+python -m pickem opponents settle --through 15
+python -m pickem opponents report --through 15
+```
+
+Use the `--as-of` timestamp of a stored and reconciled slate for impact analysis. `opponents settle` updates revealed selections immediately after a valid Group Picks capture, including before NFL results. `opponents report` reads the current settlement ledger. Research and impact reports are retrospective experiments. The opponent ledger requires a durable pre-lock write for prospective eligibility.
+
+To enroll a paired strategy comparison, choose a future scoring period and pass the original cohort ID. Both comparison strategies open from the same Weekly Performance snapshot and maintain separate hypothetical scores.
+
+```sh
+python -m pickem strategy enroll --start-week NEXT_WEEK --compare-from ORIGINAL_COHORT --confirm-prizes
+```
+
+Replace `NEXT_WEEK` and `ORIGINAL_COHORT` with the applicable numbers. The original cohort continues running from its original opening state.
+
+### Opponent ledger backup and recovery
+
+Stop database writers before running the backup and use a fresh destination. Confirm the backup opens before enabling opponent tracking.
+
+```sh
+sqlite3 data/pool.sqlite ".backup 'data/pool-before-opponent-forecasts.sqlite'"
+sqlite3 data/pool-before-opponent-forecasts.sqlite 'PRAGMA integrity_check;'
+python -m pickem opponents enable
+```
+
+The versioned opponent migration creates only the opponent schema, forecasts, reveal evidence, and pilot classification tables and indexes. If recovery is required, stop writers and preserve the operational database and its sidecars. Restore the backup to a different local path and validate that file before switching the operational path. Writes since the backup are absent from the restored copy.
+
+See [Opponent modeling and evaluation](OPPONENT_MODELS.md) for the feature provenance, evaluation results and acceptance procedure.

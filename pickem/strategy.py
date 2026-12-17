@@ -11,6 +11,7 @@ from . import strategy_store as ledger
 from .decision import baselines, future_periods, search_simulations
 from .domain import DataError, stamp, utc
 from .opponents import train
+from .policy_archive import ARCHIVES, PINNED_FILES, archived_policy
 from .probability import at_yahoo, current_quotes, fit_from_store
 from .simulate import optimize, simulate
 from .state import historical_views, make_week, rows_by_key
@@ -23,8 +24,8 @@ SOURCES = ("group", "distribution", "performance", "schedule")
 
 def implementation_version():
     digest = sha256()
-    for name in ("strategy.py", "strategy_store.py", "decision.py", "simulate.py", "state.py",
-                 "store.py", "probability.py", "opponents.py", "domain.py", "yahoo.py"):
+    for name in (*PINNED_FILES, "providers.py", "policy_archive.py", "opponent_features.py",
+                 "opponent_models.py", "opponent_forecast.py"):
         digest.update(Path(__file__).with_name(name).read_bytes())
     return digest.hexdigest()
 
@@ -42,6 +43,20 @@ def enroll(store, args):
         raise DataError("The starting period has no configured weekly prizes")
     config = {"league": asdict(store.league), "objective": args.objective, "seed": args.seed,
               "search": args.search, "optimization_simulations": args.optimization_simulations}
+    policies = POLICIES
+    parent_id = getattr(args, "compare_from", None)
+    if parent_id is not None:
+        parent = next((row for row in ledger.cohorts(store) if row["id"] == parent_id), None)
+        if parent is None or not parent["started_at"] or week <= parent["first_week"]:
+            raise DataError("Comparison requires a started parent cohort and a later scoring period")
+        config = json.loads(parent["config"])
+        if config.get("comparison") or config["league"] != json.loads(json.dumps(asdict(store.league))):
+            raise DataError("Select an original cohort with matching league rules")
+        if config["objective"] == "weekly" and not any(store.league.payout(week)):
+            raise DataError("The comparison period has no configured weekly prizes")
+        config.update(comparison={"parent": parent_id, "parent_code": parent["code_version"],
+                                  "optimizer": "legacy", "opponent challenger": "pooled-history"})
+        policies = ("optimizer", "opponent challenger")
     encoded = json.dumps(config, sort_keys=True)
     ledger.migrate(store)
     with store.transaction():
@@ -54,7 +69,7 @@ def enroll(store, args):
             AND config=? AND code_version=?
         """, (*store.identity, week, encoded, implementation_version()))[0]
         store.db.executemany("INSERT OR IGNORE INTO strategy_versions(cohort_id, policy) VALUES (?, ?)",
-                             [(cohort["id"], policy) for policy in POLICIES])
+                             [(cohort["id"], policy) for policy in policies])
     return cohort
 
 
@@ -242,12 +257,13 @@ def generate(store, cohort, week, cutoff):
     inputs = {"sources": source_ids(view), "history": [[item.week, source_ids(item)] for item in history],
               "odds": {key: price["odds_snapshot_ids"] for key, price in prices.items()}}
     count = 0
+    forecast = None
     for policy in sorted(policies, key=lambda item: item["policy"] == "optimizer"):
         name = policy["policy"]
         priced_mask = benchmarks.get(name)
         candidates = priced if name != "random" else edit
         provenance = inputs
-        if name == "optimizer":
+        if name in ("optimizer", "opponent challenger"):
             pending = [game for game in view.games if game.status in ("locked", "upcoming")]
             blocked = (any(game.status in ("awaiting_yahoo", "awaiting_reveal", "unknown") for game in view.games)
                        or any(game.key not in prices for game in pending)
@@ -270,6 +286,16 @@ def generate(store, cohort, week, cutoff):
                           "prior": counterfactual.before[own],
                           "locked": {g.key: g.cells[own]["team"] for g in pending if g.status == "locked"},
                           "result_sources": {key: result["sources"] for key, result in settled.items()}}
+            simulation_options = {}
+            branch_benchmarks = benchmarks
+            if name == "opponent challenger":
+                from .opponent_forecast import CHALLENGER, build_forecast
+                forecast = forecast or build_forecast(store, view, priced, history, prices, cutoff, field=field)
+                forecast_meta = {k: v for k, v in forecast.metadata.items() if k != "cutoff"}
+                provenance = {**provenance, "opponent_model": {"name": CHALLENGER, **forecast_meta}}
+                selections = forecast.selections(CHALLENGER, field)
+                simulation_options["selections"] = selections
+                branch_benchmarks = baselines(priced, prices, field, own, selections)
             serialized = json.dumps(provenance, sort_keys=True)
             if all(
                 (previous := ledger.latest_pick(store, policy["id"], game.key, deadlines[game.key]))
@@ -278,13 +304,13 @@ def generate(store, cohort, week, cutoff):
             ):
                 continue
             if config["objective"] == "accuracy":
-                priced_mask = benchmarks["highest cover"]
+                priced_mask = branch_benchmarks["highest cover"]
             else:
                 draws = search_simulations(len(edit), config["objective"], config["search"],
                                            config["optimization_simulations"])
                 scenarios = simulate(store.league, counterfactual, pending, prices, field,
-                                     list(future_periods(store, view)), draws, config["seed"])
-                starts = [mask for label, mask in benchmarks.items() if label != "saved picks"]
+                                     list(future_periods(store, view)), draws, config["seed"], **simulation_options)
+                starts = [mask for label, mask in branch_benchmarks.items() if label != "saved picks"]
                 priced_mask, _, _ = optimize(scenarios, config["objective"], starts, search=config["search"])
         picks = []
         for index, game in enumerate(candidates):
@@ -312,9 +338,13 @@ def run_tracking(store, through, directory, *, make_picks=False, cutoff=None):
         try:
             if json.loads(cohort["config"])["league"] != json.loads(json.dumps(asdict(store.league))):
                 raise DataError("League settings differ from enrollment. Use the original configuration to settle this cohort.")
+            policy = (archived_policy(cohort["code_version"])
+                      if make_picks and cohort["code_version"] in ARCHIVES else None)
             if not cohort["started_at"] and make_picks:
-                view = point_in_time(store, through, at)
-                cohort = activate(store, cohort, view, at)
+                if policy:
+                    cohort = policy.activate(store, cohort, policy.point_in_time(store, through, at), at)
+                else:
+                    cohort = activate(store, cohort, point_in_time(store, through, at), at)
             if not cohort["started_at"]:
                 print(f"Prospective cohort {cohort['id']} is waiting for its pre-lock starting captures")
                 continue
@@ -322,10 +352,11 @@ def run_tracking(store, through, directory, *, make_picks=False, cutoff=None):
             if make_picks:
                 try:
                     started = perf_counter()
-                    recorded, warnings = generate(store, cohort, through, at)
+                    generator = policy.generate if policy else generate
+                    recorded, warnings = generator(store, cohort, through, at)
                     print(f"Prospective cohort {cohort['id']} recorded {recorded} new decisions "
                           f"in {perf_counter() - started:.2f}s")
-                except DataError as exc:
+                except ValueError as exc:
                     warnings.append(str(exc))
             report_at = utc()
             path = directory / f"prospective-{cohort['season']}-cohort{cohort['id']}-{report_at:%Y%m%dT%H%M%S%fZ}.md"
@@ -336,7 +367,7 @@ def run_tracking(store, through, directory, *, make_picks=False, cutoff=None):
             print(f"Prospective report: {path}")
             for warning in warnings:
                 print(f"Prospective warning: {warning}")
-        except DataError as exc:
+        except ValueError as exc:
             if not make_picks:
                 raise
             print(f"Prospective cohort {cohort['id']} paused: {exc}")

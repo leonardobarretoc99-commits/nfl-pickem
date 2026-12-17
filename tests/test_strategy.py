@@ -1,4 +1,5 @@
 from datetime import timedelta
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,7 +13,8 @@ from pickem.state import Match, WeekView
 from pickem.store import Store
 from pickem.strategy import (activate, eligible_team, enroll, frozen_picks, hypothetical_view,
                              generate, random_team, settle)
-from pickem.strategy_report import markdown as strategy_markdown, payout_range, rank_range
+from pickem.strategy_report import (markdown as strategy_markdown, payout_range,
+                                    performance as strategy_performance, rank_range)
 from pickem.yahoo import parse
 from test_project import LEAGUE, group, performance
 
@@ -60,6 +62,41 @@ class StrategyTests(unittest.TestCase):
         self.assertNotEqual(same["id"], changed["id"])
         self.assertNotEqual(self.version, ledger.versions(self.store, changed)[0]["id"])
         self.assertIsNotNone(self.store.latest("group", 1))
+
+    def test_arbitrary_policy_membership_uses_present_references_and_common_games(self):
+        with self.store.transaction():
+            cid = self.store.db.execute("""
+                INSERT INTO strategy_cohorts(season, league_id, first_week, enabled_at, config,
+                                             code_version, started_at, opening_points)
+                SELECT season, league_id, first_week, enabled_at, config, 'arbitrary', ?, 0
+                FROM strategy_cohorts WHERE id=?
+            """, (stamp(self.at), self.cohort["id"])).lastrowid
+            self.store.db.executemany("INSERT INTO strategy_versions(cohort_id, policy) VALUES (?, ?)",
+                                      [(cid, name) for name in ("alpha", "beta", "gamma")])
+        custom = next(c for c in ledger.cohorts(self.store) if c["id"] == cid)
+        original_version = self.version
+        for version, team in zip(ledger.versions(self.store, custom), ("KC", "BAL", None), strict=True):
+            if team:
+                self.version = version["id"]
+                self.assertEqual(self.record(team, self.at), 1)
+            with self.store.transaction():
+                ledger.freeze(self.store, version["id"], self.game, self.lock, self.lock)
+        self.version = original_version
+        with self.store.transaction():
+            self.store.db.execute("""
+                INSERT INTO strategy_results(cohort_id, game_key, recorded_at, evidence) VALUES (?, ?, ?, ?)
+            """, (cid, self.game, self.lock,
+                  json.dumps({"week": 1, "status": "confirmed", "winner": "KC", "actual": "KC",
+                              "actual_correct": True, "favorite": "KC", "spread": 3.5, "lock": self.lock})))
+        _, pairs, *_ = strategy_performance(self.store, custom, 1, self.at)
+        self.assertEqual(pairs, [
+            ("beta", "alpha", 1, 1, -1, -1),
+            ("gamma", "alpha", 0, 0, 0, -1),
+            ("actual", "alpha", 1, 0, 0, 0),
+            ("alpha", "actual", 1, 0, 0, 0),
+            ("beta", "actual", 1, 1, -1, -1),
+            ("gamma", "actual", 0, 0, 0, -1),
+        ])
 
     def test_revisions_stop_at_lock_and_unrecorded_batches_do_not_count(self):
         self.assertEqual(self.record("KC", self.at), 1)

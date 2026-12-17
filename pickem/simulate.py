@@ -113,7 +113,7 @@ def lookup(scores, own, opens, secondary=None, secondary_is_current=False):
 
 
 def simulate(league, view, games, probabilities, field, future, n, seed,
-             *, stress=0):
+             *, stress=0, selections=None, capture=None):
     """For future games, use shared abstract outcomes and a shared noisy pick signal."""
     rng = np.random.default_rng(seed)
     pids = field.pids
@@ -139,7 +139,8 @@ def simulate(league, view, games, probabilities, field, future, n, seed,
             picks = np.array([0 if game.cells[pid]["team"] == game.favorite else
                               1 if game.cells[pid]["team"] == game.underdog else -1 for pid in pids])
         else:
-            favorite = field.choices(game.national_fav)
+            favorite = (selections[game.key] if selections is not None and game.key in selections
+                        else field.choices(game.national_fav))
             if stress:
                 shock = 0.45 * rng.standard_normal((n, 1))
                 favorite = sigmoid(logit(favorite) + shock)
@@ -182,6 +183,8 @@ def simulate(league, view, games, probabilities, field, future, n, seed,
             lo, hi = tie_range(weekly, own)
             first, second = league.weekly
             later_ev += first * rank_prob(lo, hi, 1) + second * rank_prob(lo, hi, 2)
+    if capture is not None:
+        capture.update(weekly=running, season=season)
     w_lo, w_hi = lookup(running, own, len(open_games))
     # Baseline uniform. Stress changes the season tie rule to last scoring-period points,
     # then uniform within the remaining tie.

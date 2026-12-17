@@ -99,6 +99,17 @@ class Store:
                 ON CONFLICT(season, league_id) DO UPDATE SET config_json=excluded.config_json
             """, (*self.identity, json.dumps(asdict(self.league), ensure_ascii=False)))
 
+    @classmethod
+    def readonly(cls, path, league):
+        store = cls.__new__(cls)
+        store.path = Path(path)
+        store.league = league
+        store.db = sqlite3.connect(store.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        store.db.row_factory = sqlite3.Row
+        store.db.execute("PRAGMA query_only = ON")
+        store.db.execute("BEGIN")
+        return store
+
     @property
     def identity(self):
         return self.league.season, self.league.id

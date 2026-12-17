@@ -16,6 +16,7 @@ from .cli import html_files, import_html
 from .decision import evaluate_slate, future_periods, search_simulations, validate_week
 from .domain import DataError, stamp, utc
 from .probability import current_quotes
+from .opponent_workflow import track_opponents
 from .providers import fetch_odds, fetch_schedule, require_odds_key
 from .reports import decision_markdown, decision_warnings
 from .state import historical_views, make_week
@@ -269,7 +270,7 @@ def code_version():
     return f"sha256:{digest.hexdigest()}"
 
 
-def run_identity(store, args, view, history, pending, quotes, version):
+def run_identity(store, args, view, history, pending, quotes, version, cutoff=None):
     def source_ids(item):
         return {kind: getattr(item, kind)["id"] if getattr(item, kind) else None for kind in SOURCE_KINDS}
 
@@ -281,6 +282,15 @@ def run_identity(store, args, view, history, pending, quotes, version):
         "games": [[game.key, game.status, [[asdict(quote), sid] for quote, sid in quotes.get(game.key, [])]]
                   for game in pending],
     }
+    opponent_model = getattr(args, "opponent_model", "legacy")
+    inputs["opponent_model"] = opponent_model
+    if opponent_model != "legacy" and cutoff is not None:
+        at = stamp(cutoff)
+        inputs["opponent_training"] = [row[0] for row in store.query("""
+            SELECT id FROM snapshots WHERE season=? AND league_id=? AND acquired_at<=? AND observed_at<=?
+            AND (week IS NULL OR week<?) AND kind IN ('group', 'distribution', 'performance', 'schedule')
+            ORDER BY id
+        """, (*store.identity, at, at, view.week))]
     return sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
@@ -355,6 +365,7 @@ def run_update(store, args, database):
     if not edit:
         print("Odds: skipped. Optimization: skipped because there are no remaining editable games.")
         track_strategies(store, week, args.report_dir, clock)
+        track_opponents(store, week, args.report_dir, clock)
         return 0
     list(future_periods(store, view))
     print("Data quality: passed preflight", flush=True)
@@ -366,6 +377,7 @@ def run_update(store, args, database):
     if not edit:
         print("Optimization: skipped because there are no remaining editable games.")
         track_strategies(store, week, args.report_dir, cutoff)
+        track_opponents(store, week, args.report_dir, cutoff)
         return 0
     quotes = current_quotes(store, cutoff)
     missing = [game.key for game in pending if not quotes.get(game.key)]
@@ -381,13 +393,13 @@ def run_update(store, args, database):
 
     history = list(historical_views(store, week, cutoff))
     version = code_version()
-    identity = run_identity(store, args, view, history, pending, quotes, version)
+    identity = run_identity(store, args, view, history, pending, quotes, version, cutoff)
     record = saved_decisions(store, week, identity)
     if record is None:
         print(f"Optimization: running ({args.objective})", flush=True)
         overall, games = evaluate_slate(store, view, pending, edit, history, quotes, cutoff,
                                         args.objective, args.simulations, args.seed, "live",
-                                        args.search, args.optimization_simulations)
+                                        args.search, args.optimization_simulations, args.opponent_model)
         if any(utc(game["closes"]) <= utc() for game in games.values()):
             raise DataError("A game locked during evaluation. Refresh Group Picks and rerun update.")
         overall["update"] = {
@@ -409,6 +421,8 @@ def run_update(store, args, database):
     path = publish_report(args.report_dir, run_id, overall, games)
     print(f"Report: {path}")
     track_strategies(store, week, args.report_dir, cutoff, make_picks=True)
+    track_opponents(store, week, args.report_dir, cutoff, games,
+                    threshold=args.relevance_threshold, seed=args.seed)
     return 0
 
 
