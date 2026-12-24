@@ -1,4 +1,5 @@
 .venv/
+.venv-pickem/
 __pycache__/
 *.egg-info/
 data/inbox/*
@@ -6,3 +7,15 @@ data/raw/
 data/*.sqlite*
 .env
 reports/*
+data/
+league.toml
+.env.*
+.pickem/
+.vscode/
+.DS_Store
+*.sqlite*
+build/
+dist/
+*.eml
+# Pre-application personal working notes
+docs/methodology.md

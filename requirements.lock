@@ -1,0 +1,5 @@
+# Reproducible CPython 3.12 macOS / Linux environment used by the synthetic suite.
+setuptools==84.2.1
+wheel==0.48.0
+numpy==2.5.5
+lxml==6.2.0

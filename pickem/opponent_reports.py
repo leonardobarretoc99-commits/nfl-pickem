@@ -51,6 +51,7 @@ def evaluation_markdown(data, target):
         lines.extend([f"## {name.replace('_', ' ').title()}", "",
                       f"{segment['games']} games across {segment['weeks']} scoring periods.", ""])
         if not segment["games"]:
+            lines.extend(["**Unavailable.** No scored games for this evaluation.", ""])
             continue
         scores = segment[target]
         if target == "aggregate":

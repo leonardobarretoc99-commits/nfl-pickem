@@ -6,7 +6,7 @@ import numpy as np
 from .domain import DataError, stamp, utc
 from .opponents import train
 from .probability import at_yahoo, current_quotes, fit_from_store
-from .simulate import optimize, paired, resolve_search, simulate
+from .simulate import PROBABILITIES, optimize, paired, resolve_search, simulate
 from .state import historical_views, make_week
 
 DEFAULT_OPTIMIZATION_SIMULATIONS = 6000
@@ -77,6 +77,21 @@ def baselines(games, markets, field, my_pick_set, selections=None):
             "line movement": as_mask(line), "saved picks": as_mask(existing)}
 
 
+class ObjectiveError(DataError):
+    """Safe configuration error for the profile runner to display."""
+
+
+def validate_objective(league, week, objective):
+    weekly = any(league.payout(week))
+    season = any(league.final)
+    if objective in ("weekly", "weekly-prize") and not weekly:
+        raise ObjectiveError(f"Objective {objective} is unavailable because week {week} has no weekly payout")
+    if objective in ("season", "season-prize") and not season:
+        raise ObjectiveError(f"Objective {objective} requires a positive season prize")
+    if objective == "total" and not (weekly or season):
+        raise ObjectiveError(f"Objective total requires a weekly or season prize applicable in week {week}")
+
+
 def validate_week(league, view, objective, n, *, preview=False, require_editable=True):
     fatal = {"roster", "join", "grade", "score", "rank", "timestamp"}
     problems = [message for code, message in view.issues if code in fatal]
@@ -99,8 +114,8 @@ def validate_week(league, view, objective, n, *, preview=False, require_editable
         raise DataError("Kickoff/lock times are needed for all editable games")
     if n < 1000:
         raise DataError("Use 1,000 or more evaluation simulations")
-    if objective == "weekly" and league.payout(view.week) == (0, 0) and (edit or require_editable):
-        raise DataError("This period has no weekly payout. Use total, season or accuracy.")
+    if edit or require_editable:
+        validate_objective(league, view.week, objective)
     return pending, edit
 
 
@@ -165,29 +180,33 @@ def evaluate_slate(store, view, pending, edit, history, quote_map, clock, object
     optimization_seconds = perf_counter() - started
     evaluate = simulate(league, view, pending, prices, field, future, n, seed + 1, **simulator_options)
     hits = evaluate.hits(selected)
-    objective_values = evaluate.values(hits, objective)
+    def diagnostic(sample, scores):
+        values = sample.values(scores, objective)
+        return 100 * values if objective in PROBABILITIES else values
+
+    objective_values = diagnostic(evaluate, hits)
     strategies = {}
     for label, mask in baselines_mask.items():
         alternative = evaluate.hits(mask)
         strategies[label] = {**evaluate.summarize(alternative),
-                             "difference": benchmark_comparison(objective_values, evaluate.values(alternative, objective))}
+                             "difference": benchmark_comparison(objective_values, diagnostic(evaluate, alternative))}
     rng = np.random.default_rng(seed + 2)
     random_hits = (evaluate.outcomes == rng.integers(0, 2, size=evaluate.outcomes.shape)).sum(axis=1)
     strategies["random"] = {**evaluate.summarize(random_hits),
-                            "difference": benchmark_comparison(objective_values, evaluate.values(random_hits, objective))}
+                            "difference": benchmark_comparison(objective_values, diagnostic(evaluate, random_hits))}
     tests = {}
     for stress in (-1, 1):
         stressed = simulate(league, view, pending, prices, field, future, n, seed + 1, stress=stress, **simulator_options)
-        own_values = stressed.values(stressed.hits(selected), objective)
+        own_values = diagnostic(stressed, stressed.hits(selected))
         tests[stress] = [
-            paired(own_values, stressed.values(stressed.hits(selected ^ (1 << i)), objective))["difference"]
+            paired(own_values, diagnostic(stressed, stressed.hits(selected ^ (1 << i))))["difference"]
             for i in range(len(edit))
         ]
     games = {}
     opponents = [pid != league.my_pick_set for pid in field.pids]
     for i, game in enumerate(edit):
         alt = evaluate.hits(selected ^ (1 << i))
-        result = paired(objective_values, evaluate.values(alt, objective))
+        result = paired(objective_values, diagnostic(evaluate, alt))
         is_dog = bool(selected & (1 << i))
         favorite = selections[game.key] if selections is not None else field.choices(game.national_fav)
         crowd = np.average(favorite[opponents], weights=field.submitted[opponents])
@@ -228,4 +247,7 @@ def evaluate_slate(store, view, pending, edit, history, quote_map, clock, object
         "rank_distributions": evaluate.rank_dist(hits), "baselines": strategies,
         "data_notes": [message for _, message in view.issues],
     }
+    if objective in PROBABILITIES:
+        overall["diagnostic_units"] = "percentage points"
+        overall["objective_probability"] = float(objective_values.mean() / 100)
     return overall, games

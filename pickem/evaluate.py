@@ -199,14 +199,14 @@ def counterfactual(store, through):
         strategies["weekly EV search"], method, _ = optimize(scenarios, "weekly", list(strategies.values()))
         rivals = [r["points"] for pid, r in view.people.items() if pid != league.my_pick_set]
         scoring_games = [g for g in view.games if g.resolved_winner not in (None, "PUSH")]
-        first, second = sorted(view.people.values(), key=lambda row: row["yahoo_rank"])[:2]
-        first_money, second_money = league.payout(view.week)
+        leaders = sorted(view.people.values(), key=lambda row: row["yahoo_rank"])
+        prizes = league.payout(view.week)
 
         def counterfactual_payout(score):
             better = sum(r > score for r in rivals)
             tied = sum(r == score for r in rivals) + 1
             last = better + tied
-            return ((first_money if better < 1 <= last else 0) + (second_money if better < 2 <= last else 0)) / tied
+            return sum(prizes[better:last]) / tied
 
         scores = {}
         for label, mask in strategies.items():
@@ -216,8 +216,8 @@ def counterfactual(store, through):
         count = len(scoring_games)
         scores["random"] = [count / 2, sum(comb(count, k) / 2**count * counterfactual_payout(k)
                                          for k in range(count + 1))]
-        reports.append({"week": view.week, "method": method, "prizes": [[first["pid"], first["name"], first_money],
-                        [second["pid"], second["name"], second_money]], "counterfactual": scores})
+        reports.append({"week": view.week, "method": method, "prizes": [[p["pid"], p["name"], award]
+                        for p, award in zip(leaders, prizes)], "counterfactual": scores})
     return reports
 
 
@@ -257,7 +257,7 @@ def settled_runs(store):
         def rank_and_payout(points):
             first = sum(value > points for value in rivals) + 1
             last = first + sum(value == points for value in rivals)
-            potential = [prizes[index - 1] if index <= 2 else 0 for index in range(first, last + 1)]
+            potential = [prizes[index - 1] if index <= len(prizes) else 0 for index in range(first, last + 1)]
             return {"points": int(points), "rank_range": [first, last],
                     "tie_mean_payout": sum(potential) / len(potential),
                     "payout_range": [min(potential), max(potential)]}
@@ -277,7 +277,7 @@ def settled_runs(store):
         done.append({"run_id": row["id"], "decision_at": row["decision_at"], "week": week,
                      "objective": row["objective"], "results_snapshot": latest["id"],
                      "realized_yahoo_points": actual["points"], "realized_yahoo_rank": actual_rank,
-                     "official_weekly_payout": prizes[actual_rank - 1] if actual_rank <= 2 else 0,
+                     "official_weekly_payout": prizes[actual_rank - 1] if actual_rank <= len(prizes) else 0,
                      "n_scored": len(saved), "nfl_scores": losses(probs, classes).mean(axis=0).tolist(),
                      "alternative_policies": summaries})
     return done

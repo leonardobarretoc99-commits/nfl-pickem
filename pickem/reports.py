@@ -18,7 +18,7 @@ def local(timestamp):
 
 
 def decision_warnings(overall, games):
-    units = "picks" if overall["objective"] == "accuracy" else "payout units"
+    units = overall.get("diagnostic_units", "picks" if overall["objective"] == "accuracy" else "payout units")
     for name, metrics in overall["baselines"].items():
         comparison = metrics.get("difference", {})
         if comparison.get("benchmark_ahead"):
@@ -46,13 +46,17 @@ def decision_markdown(overall, games):
                          f"· {o['optimization_seconds']:.2f}s optimization")
     lines = [title, "", preview, "",
              f"Simulated on {local(o['decision_at'])} Mexico City time. "
-             f"Leo has {o['weekly_points']} weekly and {o['cumulative_points']} cumulative points. "
+             f"You have {o['weekly_points']} weekly and {o['cumulative_points']} cumulative points. "
              f"Yahoo lists cumulative rank {o['cumulative_yahoo_rank']} in the imported standings.",
              "",
              f"Objective **{o['objective']}** · {search_detail} · "
              f"{o['simulations']:,} evaluation simulations · "
              f"{o['historical_opponent_games']} completed league games for opponent training.",
              ""]
+    if "objective_probability" in o:
+        lines.extend([f"Selected objective probability **{pct(o['objective_probability'])}**. "
+                      "First divides tied ranks uniformly. Any prize includes a positive split across the payout boundary. "
+                      "Benchmark, switch and stress differences are in percentage points.", ""])
     warnings = list(decision_warnings(o, games))
     if warnings:
         lines.extend(["**Independent evaluation warnings**", "", *(f"- {warning}" for warning in warnings), ""])
@@ -69,7 +73,7 @@ def decision_markdown(overall, games):
     for name, row in o["baselines"].items():
         lines.append(summary(name.title(), row))
     if any("benchmark_value" in row.get("difference", {}) for row in o["baselines"].values()):
-        units = "expected correct picks" if o["objective"] == "accuracy" else "expected payout"
+        units = o.get("diagnostic_units", "expected correct picks" if o["objective"] == "accuracy" else "expected payout")
         lines.extend(["", "## Paired benchmark diagnostics", "",
                       f"Active objective in {units}. Deltas are selected minus benchmark. "
                       "Intervals are individual, unadjusted 95% Monte Carlo diagnostics conditional on the model. "
@@ -87,7 +91,7 @@ def decision_markdown(overall, games):
     lines.extend(["", "## Game decisions", "",
                   "The alternatives change one pick while holding all other current choices fixed. "
                   "Intervals measure paired Monte Carlo error. The two stress scenarios also change "
-                  "cover probabilities, field dependence, Leo’s future skill, and the season tie approximation.",
+                  "cover probabilities, field dependence, your future skill, and the season tie approximation.",
                   "", "| Pick | Yahoo ATS | Market ATS | Cover | Loss | Push | National | League estimate | "
                   "Cover range · books | Δ objective vs other side (95% MC interval) | Stress range | Assessment | Lock (Mexico City) |",
                   "|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---|---|"])

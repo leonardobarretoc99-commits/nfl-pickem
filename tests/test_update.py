@@ -270,6 +270,17 @@ season = [6500, 3000]
         self.assertTrue(any("| 1 | actual | 2 | 2" in report.read_text() for report in reports))
 
     def test_pinned_pair_reuses_decisions_after_report_failure(self):
+        self.exercise_pinned_pair()
+
+    def test_archived_v050_pair_generates_and_reuses_both_policies(self):
+        from pickem.policy_archive import PAIRED
+        self.exercise_pinned_pair(PAIRED)
+
+    def test_archived_v060_pair_generates_and_reuses_both_policies(self):
+        from pickem.policy_archive import APPLICATION
+        self.exercise_pinned_pair(APPLICATION)
+
+    def exercise_pinned_pair(self, archived_version=None):
         from pickem.domain import stamp
         from pickem.policy_archive import ORIGINAL, archived_policy
         from pickem.strategy import POLICIES, implementation_version
@@ -277,12 +288,14 @@ season = [6500, 3000]
         from pickem.strategy_store import cohorts, pick_history, versions
 
         old = archived_policy(ORIGINAL)
-        native = implementation_version()
+        native = archived_version or implementation_version()
+        generator = archived_policy(archived_version) if archived_version else None
 
         def clock(value=None):
             return self.clock if value is None else utc(value)
 
-        for module in ("pickem.store", "pickem.strategy", "pickem.strategy_store", old.__name__, old.ledger.__name__):
+        extra = (generator.__name__, generator.ledger.__name__) if generator else ()
+        for module in ("pickem.store", "pickem.strategy", "pickem.strategy_store", old.__name__, old.ledger.__name__, *extra):
             self.enterContext(patch(f"{module}.utc", side_effect=clock))
             if module != "pickem.store":
                 self.enterContext(patch(f"{module}.stamp", side_effect=lambda value=None: stamp(clock(value))))
@@ -308,7 +321,8 @@ season = [6500, 3000]
         self.captures(picks=group(marked=False, cycle=2).replace(b">Bal</td><td>Buf</td>", b">--</td><td>--</td>"),
                       weekly=performance(points=2), distribution=False)
         self.save("saved TAB .htm", spread_only(2, PHI_KICKOFF + week, early=KC_KICKOFF + week, middle=BUF_KICKOFF + week))
-        code, output = self.cli("strategy", "enroll", "--start-week", "2", "--compare-from", "1", "--confirm-prizes")
+        with patch("pickem.strategy.implementation_version", return_value=native):
+            code, output = self.cli("strategy", "enroll", "--start-week", "2", "--compare-from", "1", "--confirm-prizes")
         self.assertEqual(code, 0, output)
 
         def interrupted_report(store, cohort, through, cutoff):

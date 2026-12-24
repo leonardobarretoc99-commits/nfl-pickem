@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+import math
 import tomllib
 
 
@@ -18,8 +19,8 @@ class League:
     regular_weeks: int
     playoff_games: tuple[int, ...]
     lock_minutes: int
-    weekly: tuple[float, float]
-    final: tuple[float, float]
+    weekly: tuple[float, ...]
+    final: tuple[float, ...]
 
     @property
     def periods(self):
@@ -42,8 +43,9 @@ def load_league(path):
     league = League(**info, weekly=tuple(settings["payouts"]["weekly"]),
                     final=tuple(settings["payouts"]["season"]))
     for prizes in (league.weekly, league.final):
-        if len(prizes) != 2 or not 0 <= prizes[1] <= prizes[0]:
-            raise DataError("Configure two nonnegative payouts in descending order")
+        if (not 2 <= len(prizes) <= league.participants or any(type(x) not in (float, int) or
+                not math.isfinite(x) or x < 0 for x in prizes) or sorted(prizes, reverse=True) != list(prizes)):
+            raise DataError("Configure nonnegative payouts in descending order, padded to at least two places")
     if (league.participants < 2 or league.regular_weeks < 1 or league.lock_minutes < 0
             or any(count < 1 for count in league.playoff_games)):
         raise DataError("Invalid league settings")

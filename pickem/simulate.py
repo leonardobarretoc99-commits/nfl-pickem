@@ -6,7 +6,8 @@ import numpy as np
 from .domain import DataError
 from .opponents import logit, sigmoid
 
-OBJECTIVES = ("accuracy", "weekly", "season", "total")
+PROBABILITIES = ("weekly-first", "season-first", "weekly-prize", "season-prize")
+OBJECTIVES = ("accuracy", "weekly", "season", "total", *PROBABILITIES)
 EXHAUSTIVE_MAX_GAMES = 16
 AUTO_EXHAUSTIVE_WORK_LIMIT = (1 << EXHAUSTIVE_MAX_GAMES) * 12_000
 EXHAUSTIVE_WORK_LIMIT = (1 << EXHAUSTIVE_MAX_GAMES) * 20_000
@@ -27,6 +28,7 @@ class Scenarios:
     future_weekly: np.ndarray
     weekly_payout: tuple
     season_payout: tuple
+    target_gap: np.ndarray | None = None
 
     def choices(self, mask):
         return ((mask >> np.arange(self.outcomes.shape[1])) & 1).astype("int8")
@@ -41,21 +43,57 @@ class Scenarios:
     def values(self, hits, objective):
         if objective == "accuracy":
             return self.invested + hits
-        return self._payout_values(*self.metrics(hits), self.future_weekly, objective)
+        if objective in PROBABILITIES or objective in ("beat", "catch"):
+            return self.probability(hits, objective)
+        return self._payout_values(*self.metrics(hits), self.future_weekly, objective,
+                                   (np.arange(len(hits)), hits))
 
-    def _payout_values(self, w1, w2, s1, s2, future_weekly, objective):
+    def probability(self, hits, objective):
+        """Per-draw first-place share, positive split, or points comparison."""
+        if objective in ("beat", "catch"):
+            if self.target_gap is None:
+                raise DataError("Missing target points")
+            gap = (self.target_gap[:, None] + np.arange(self.outcomes.shape[1] + 1)
+                   if hits is None else self.target_gap + hits)
+            return (gap >= int(objective == "beat")).astype(float)
+        scope, event = objective.split("-")
+        ix = ... if hits is None else (np.arange(len(hits)), hits)
+        if event == "first":
+            return getattr(self, scope + "_first")[ix]
+        return (self.paid_rank(hits, scope) > 0).astype(float)
+
+    def paid_rank(self, hits, scope):
+        """Fraction of tied positions that pay, distinct from any positive split."""
+        ix = ... if hits is None else (np.arange(len(hits)), hits)
+        lo = getattr(self, scope + "_low")[ix]
+        hi = getattr(self, scope + "_high")[ix]
+        mass = np.zeros_like(lo, dtype=float)
+        for rank, amount in enumerate(getattr(self, scope + "_payout"), 1):
+            if amount > 0:
+                mass += rank_prob(lo, hi, rank)
+        return mass
+
+    def _payout_values(self, w1, w2, s1, s2, future_weekly, objective, ix=...):
         weekly = self.weekly_payout[0] * w1 + self.weekly_payout[1] * w2
         season = self.season_payout[0] * s1 + self.season_payout[1] * s2
+        for rank, award in enumerate(self.weekly_payout[2:], 3):
+            weekly += award * rank_prob(self.weekly_low[ix], self.weekly_high[ix], rank)
+        for rank, award in enumerate(self.season_payout[2:], 3):
+            season += award * rank_prob(self.season_low[ix], self.season_high[ix], rank)
         if objective == "weekly":
             return weekly
         if objective == "season":
             return season
+        if objective != "total":
+            raise DataError(f"Unknown objective {objective}")
         return weekly + season + future_weekly
 
     def objective_table(self, objective):
         """Objective values by scenario and number of editable picks won."""
         if objective == "accuracy":
             return self.invested[:, None] + np.arange(self.outcomes.shape[1] + 1)
+        if objective in PROBABILITIES or objective in ("beat", "catch"):
+            return self.probability(None, objective)
         return self._payout_values(self.weekly_first, self.weekly_second, self.season_first,
                                    self.season_second, self.future_weekly[:, None], objective)
 
@@ -113,11 +151,12 @@ def lookup(scores, own, opens, secondary=None, secondary_is_current=False):
 
 
 def simulate(league, view, games, probabilities, field, future, n, seed,
-             *, stress=0, selections=None, capture=None):
+             *, stress=0, selections=None, capture=None, target=None, scope="weekly"):
     """For future games, use shared abstract outcomes and a shared noisy pick signal."""
     rng = np.random.default_rng(seed)
     pids = field.pids
     own = pids.index(league.my_pick_set)
+    rival = pids.index(target) if target is not None else None
     size = len(pids)
     open_games = [game for game in games if game.status == "upcoming"]
     base = np.array([view.people[pid]["points"] for pid in pids], dtype="int16")
@@ -135,6 +174,8 @@ def simulate(league, view, games, probabilities, field, future, n, seed,
             values[0], values[1] = favorite, 1 - favorite - values[2]
         event = rng.random(n)
         outcome = np.where(event < values[0], 0, np.where(event < values[0] + values[1], 1, 2))
+        if capture is not None:
+            capture.setdefault("outcomes", {})[game.key] = outcome.astype("int8")
         if game.status == "locked":
             picks = np.array([0 if game.cells[pid]["team"] == game.favorite else
                               1 if game.cells[pid]["team"] == game.underdog else -1 for pid in pids])
@@ -152,6 +193,11 @@ def simulate(league, view, games, probabilities, field, future, n, seed,
             open_outcomes[:, open_index] = outcome
             open_index += 1
         correct = picks == outcome[:, None]
+        if rival is not None and capture is not None:
+            capture.setdefault("target", {})[game.key] = (
+                np.full(n, picks[rival], dtype="int8") if picks.ndim == 1
+                else picks[:, rival].astype("int8")
+            )
         running += correct
         fixed_hits += correct[:, own]
 
@@ -175,14 +221,14 @@ def simulate(league, view, games, probabilities, field, future, n, seed,
             private = np.where(rng.random((n, size)) < private_accuracy, outcome, 1 - outcome)
             choice = np.where(rng.random((n, size)) < follows_common, signal, private)
             submission = rng.random((n, size)) < field.submitted
-            submission[:, own] = True  # Future plan assumes Leo enters each pick.
+            submission[:, own] = True  # The user's future plan assumes full participation.
             weekly += (choice == outcome) & submission & ~push
         season += weekly
         last_week = weekly
         if week <= league.regular_weeks:
             lo, hi = tie_range(weekly, own)
-            first, second = league.weekly
-            later_ev += first * rank_prob(lo, hi, 1) + second * rank_prob(lo, hi, 2)
+            later_ev += sum(amount * rank_prob(lo, hi, rank)
+                            for rank, amount in enumerate(league.weekly, 1))
     if capture is not None:
         capture.update(weekly=running, season=season)
     w_lo, w_hi = lookup(running, own, len(open_games))
@@ -190,9 +236,11 @@ def simulate(league, view, games, probabilities, field, future, n, seed,
     # then uniform within the remaining tie.
     s_lo, s_hi = lookup(season, own, len(open_games), last_week if stress else None,
                         secondary_is_current=last_week is running)
+    scores = running if scope == "weekly" else season
+    gap = scores[:, own] - scores[:, rival] if rival is not None else None
     return Scenarios(open_outcomes, base[own] + fixed_hits, rank_prob(w_lo, w_hi, 1), rank_prob(w_lo, w_hi, 2),
                      rank_prob(s_lo, s_hi, 1), rank_prob(s_lo, s_hi, 2), w_lo, w_hi, s_lo, s_hi,
-                     later_ev, league.payout(view.week), league.final)
+                     later_ev, league.payout(view.week), league.final, gap)
 
 
 BYTE_POPCOUNT = np.array([i.bit_count() for i in range(256)], dtype=np.uint8)

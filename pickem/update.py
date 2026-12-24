@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from .cli import html_files, import_html
-from .decision import evaluate_slate, future_periods, search_simulations, validate_week
+from .decision import evaluate_slate, future_periods, search_simulations, validate_objective, validate_week
 from .domain import DataError, stamp, utc
 from .probability import current_quotes
 from .opponent_workflow import track_opponents
@@ -183,6 +183,21 @@ def check_yahoo_captures(store, week, at):
 def week_inputs(store, args, week, at):
     check_yahoo_captures(store, week, at)
     view = make_week(store, week, as_of=at)
+    if getattr(args, "profile_run", False):
+        for kind, weeks in getattr(args, "new_periods", {}).items():
+            if week not in weeks:
+                raise DataError(f"New Yahoo {kind} capture does not match selected period {week}")
+        from .strategy import lock_deadlines
+        from .opponent_ledger import prior_deadline
+        locks = lock_deadlines(store, view)
+        if any(code == "distribution" for code, _ in view.issues) or not all(locks.values()):
+            raise DataError("Incomplete distribution or unreconciled Yahoo and NFL deadlines")
+        for game in view.games:
+            earlier = prior_deadline(store, game.key)
+            if earlier and earlier < game.closes:
+                if game.status == "upcoming":
+                    raise DataError("Previously recorded deadline conflicts with current schedule.")
+                game.closes = earlier
     # Run the existing checks before any metered request.
     pending, edit = validate_week(store.league, view, args.objective, args.simulations,
                                   require_editable=False)
@@ -218,12 +233,24 @@ def quota_at(store, snapshot_ids):
     return ""
 
 
+def decision_quotes(store, pending, at, args):
+    if not getattr(args, "profile_run", False):
+        return current_quotes(store, at)
+    quotes = current_quotes(store, at, available_by=at)
+    for game in pending:
+        if game.status == "locked":
+            lock = utc(game.closes) - timedelta(microseconds=1)
+            quotes[game.key] = current_quotes(store, lock, available_by=lock).get(game.key, [])
+    return quotes
+
+
 def ensure_odds(store, view, pending, edit, args, at, receipt_path):
-    quotes = current_quotes(store, at)
+    quotes = decision_quotes(store, pending, at, args)
     fresh = current_quotes(store, at, hours=args.odds_max_age_minutes / 60)
     due = {game.key for game in edit if not fresh.get(game.key)}
     missing = {game.key for game in pending if not quotes.get(game.key)}
-    blocked = [game.key for game in pending if game.key in missing and game.kickoff and utc(game.kickoff) <= at]
+    blocked = [game.key for game in pending if game.key in missing and game.kickoff and
+               (utc(game.kickoff) <= at or getattr(args, "profile_run", False) and game.status == "locked")]
     if blocked:
         raise DataError("No eligible pregame odds for already started games: " + ", ".join(blocked)
                         + ". Refresh results or wait for Yahoo to grade them before retrying.")
@@ -309,18 +336,23 @@ def saved_decisions(store, week, identity):
     return run_id, overall, games
 
 
+def decision_report(run_id, overall, games):
+    update_id = overall["update"]["id"]
+    source_ids = ", ".join(f"{source} {sid}" for source, sid in overall["source_ids"].items())
+    footer = (f"\n## Update record\n\n"
+              f"- Update ID `{update_id}` and model run `{run_id}`\n"
+              f"- Decision cutoff `{overall['decision_at']}`\n"
+              f"- Source snapshots {source_ids}\n"
+              f"- Code `{overall['update']['code']}`\n")
+    return decision_markdown(overall, games) + footer
+
+
 def publish_report(directory, run_id, overall, games):
     timestamp = utc(overall["decision_at"]).strftime("%Y%m%dT%H%M%S%fZ")
     update_id = overall["update"]["id"]
     path = directory / f"{overall['season']}-week{overall['week']:02}-{timestamp}-run{run_id}-{update_id[:8]}.md"
     if not path.is_file():
-        source_ids = ", ".join(f"{source} {sid}" for source, sid in overall["source_ids"].items())
-        footer = (f"\n## Update record\n\n"
-                  f"- Update ID `{update_id}` and model run `{run_id}`\n"
-                  f"- Decision cutoff `{overall['decision_at']}`\n"
-                  f"- Source snapshots {source_ids}\n"
-                  f"- Code `{overall['update']['code']}`\n")
-        atomic_write(path, decision_markdown(overall, games) + footer)
+        atomic_write(path, decision_report(run_id, overall, games))
     return path
 
 
@@ -330,20 +362,25 @@ def track_strategies(store, week, directory, cutoff, *, make_picks=False):
     try:
         if installed(store):
             from .strategy import run_tracking
-            run_tracking(store, week, directory, make_picks=make_picks, cutoff=cutoff)
+            return run_tracking(store, week, directory, make_picks=make_picks, cutoff=cutoff)
     except Exception as exc:
         print(f"Prospective tracking incomplete: {exc}", file=sys.stderr)
+        return False
 
 
-def run_update(store, args, database):
+def run_update(store, args, database, *, result=None, imported=None):
     if not 1 <= args.odds_max_age_minutes <= MODEL_ODDS_MINUTES:
         raise DataError("Use --odds-max-age-minutes between 1 and 1080")
     explicit = store.league.check_week(args.week) if args.week is not None else None
-    imported = ingest_inbox(store, args.inbox or store.path.parent / "inbox")
+    if imported is None:
+        imported = ingest_inbox(store, args.inbox or store.path.parent / "inbox")
     schedule = refresh_schedule(store)
     clock = utc()
     week = explicit if explicit is not None else detect_week(store, schedule, clock)
     print(f"Scoring period: week {week} ({'explicit' if explicit is not None else 'automatic'})", flush=True)
+    if args.objective is None:
+        args.objective = "total" if any(store.league.payout(week)) or any(store.league.final) else "accuracy"
+    validate_objective(store.league, week, args.objective)
     view, pending, edit = week_inputs(store, args, week, clock)
 
     # A daily schedule can predate the finish of a game still awaiting grades.
@@ -364,8 +401,10 @@ def run_update(store, args, database):
         print(f"Warning: {warning}", flush=True)
     if not edit:
         print("Odds: skipped. Optimization: skipped because there are no remaining editable games.")
-        track_strategies(store, week, args.report_dir, clock)
-        track_opponents(store, week, args.report_dir, clock)
+        strategies_ok = track_strategies(store, week, args.report_dir, clock)
+        opponents_ok = track_opponents(store, week, args.report_dir, clock)
+        if result is not None:
+            result.update(tracking=False not in (strategies_ok, opponents_ok), view=view, pending=pending, cutoff=clock, games={}, run_id=None, overall={})
         return 0
     list(future_periods(store, view))
     print("Data quality: passed preflight", flush=True)
@@ -376,10 +415,12 @@ def run_update(store, args, database):
     view, pending, edit = week_inputs(store, args, week, cutoff)
     if not edit:
         print("Optimization: skipped because there are no remaining editable games.")
-        track_strategies(store, week, args.report_dir, cutoff)
-        track_opponents(store, week, args.report_dir, cutoff)
+        strategies_ok = track_strategies(store, week, args.report_dir, cutoff)
+        opponents_ok = track_opponents(store, week, args.report_dir, cutoff)
+        if result is not None:
+            result.update(tracking=False not in (strategies_ok, opponents_ok), view=view, pending=pending, cutoff=cutoff, games={}, run_id=None, overall={})
         return 0
-    quotes = current_quotes(store, cutoff)
+    quotes = decision_quotes(store, pending, cutoff, args)
     missing = [game.key for game in pending if not quotes.get(game.key)]
     if missing:
         raise DataError("No eligible paired pregame odds after capture/reuse for " + ", ".join(missing)
@@ -420,9 +461,11 @@ def run_update(store, args, database):
         print(f"Warning: {warning}", file=sys.stderr)
     path = publish_report(args.report_dir, run_id, overall, games)
     print(f"Report: {path}")
-    track_strategies(store, week, args.report_dir, cutoff, make_picks=True)
-    track_opponents(store, week, args.report_dir, cutoff, games,
-                    threshold=args.relevance_threshold, seed=args.seed)
+    strategies_ok = track_strategies(store, week, args.report_dir, cutoff, make_picks=True)
+    opponents_ok = track_opponents(store, week, args.report_dir, cutoff, games,
+                    threshold=args.relevance_threshold, seed=args.seed, result=result)
+    if result is not None:
+        result.update(tracking=False not in (strategies_ok, opponents_ok), view=view, pending=pending, cutoff=cutoff, games=games, run_id=run_id, overall=overall)
     return 0
 
 

@@ -7,7 +7,7 @@ import sqlite3
 import sys
 import time
 
-from . import yahoo
+from . import __version__, yahoo
 from .domain import DataError, load_league, utc
 from .providers import SCHEDULE_URL, fetch_odds, fetch_schedule, schedule_rows
 from .state import audit_inventory, make_week
@@ -23,9 +23,12 @@ def add_import_flags(cmd):
 
 def cli_parser():
     root = ArgumentParser(prog="pickem", description="Local Yahoo spread-pool decision support")
+    root.add_argument("--version", action="version", version=f"pickem {__version__}")
     root.add_argument("--config", default="league.toml")
     root.add_argument("--db", default="data/pool.sqlite")
     commands = root.add_subparsers(dest="command", required=True)
+    from .application import add_commands
+    add_commands(commands)
     commands.add_parser("init", help="Create the database and local inbox")
     ingest = commands.add_parser("ingest", help="Auto-detect and import saved Yahoo pages")
     ingest.add_argument("paths", type=Path, nargs="*", default=[Path("data/inbox")])
@@ -56,16 +59,17 @@ def cli_parser():
     recommend = commands.add_parser("decide", help="Evaluate the remaining open slate")
     update = commands.add_parser("update", help="Ingest Yahoo captures, refresh providers and save a live report")
     opponent_models = ("legacy", "pooled-history")
+    from .simulate import OBJECTIVES
     for command in (recommend, update):
         command.add_argument("--opponent-model", choices=opponent_models, default="legacy")
         command.add_argument("--week", type=int)
-        command.add_argument("--objective", choices=("accuracy", "weekly", "season", "total"), default="total")
+        command.add_argument("--objective", choices=OBJECTIVES, default="total")
         command.add_argument("--simulations", type=int, default=12000)
         command.add_argument("--seed", type=int, default=9345)
         command.add_argument("--search", choices=("auto", "exhaustive", "coordinate"), default="auto",
-                             help="Payout search policy (default: auto)")
+                             help="Slate search policy (default: auto)")
         command.add_argument("--optimization-simulations", type=int,
-                             help="Training draws for payout search (default: 6000)")
+                             help="Training draws for slate search (default: 6000)")
     update.add_argument("--relevance-threshold", type=relevance_threshold, default=0.05)
     update.add_argument("--inbox", type=Path, help="Browser-save folder (default: inbox beside the database)")
     update.add_argument("--report-dir", type=Path, default=Path("reports"))
@@ -269,10 +273,10 @@ def dispatch(store, args):
     elif args.command == "week":
         week = store.league.check_week(args.week)
         view = make_week(store, week, args.as_of)
-        leo = view.people[store.league.my_pick_set]
+        own = view.people[store.league.my_pick_set]
         before = view.before.get(store.league.my_pick_set)
         rank = view.cumulative.get(store.league.my_pick_set, {}).get("yahoo_rank")
-        print(f"Week {week} ({view.status}), Yahoo weekly points {leo['points']}, prior points {before}, "
+        print(f"Week {week} ({view.status}), Yahoo weekly points {own['points']}, prior points {before}, "
               f"cumulative Yahoo rank {rank if week==store.active_week() and args.as_of is None else 'see Weekly Performance'}")
         if view.status == "final":
             top = sorted(view.people.values(), key=lambda row: row["yahoo_rank"])[:2]
@@ -284,7 +288,7 @@ def dispatch(store, args):
             raw_line = f"-{game.spread:g}" if game.spread is not None else "Off"
             print(f"{game.favorite} {raw_line} vs {game.underdog}: {game.status}; "
                   f"cover={game.resolved_winner or '—'}; visible={list(counts.values())}; missing={missing}; "
-                  f"Leo={game.cells[store.league.my_pick_set]['team'] or '—'}; lock={game.closes or '—'}")
+                  f"Your pick={game.cells[store.league.my_pick_set]['team'] or '—'}; lock={game.closes or '—'}")
         for code, msg in view.issues:
             print(f"[{code}] {msg}")
     elif args.command == "schedule":
@@ -352,6 +356,9 @@ def main(argv=None):
     args = cli_parser().parse_args(argv)
     store = None
     try:
+        if getattr(args, "application", False):
+            from .application import execute
+            return execute(args) or 0
         open_store = (Store.readonly if args.command == "opponents" and
                       args.opponent_action in ("research", "impact", "report") else Store)
         store = open_store(args.db, load_league(args.config))

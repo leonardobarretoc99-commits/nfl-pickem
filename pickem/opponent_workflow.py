@@ -56,7 +56,7 @@ def forecast_status(coverage, slate_size):
             f"{coverage.missing} without an eligible forecast.")
 
 
-def track_opponents(store, week, directory, cutoff, games=None, *, threshold=0.05, seed=9345):
+def track_opponents(store, week, directory, cutoff, games=None, *, threshold=0.05, seed=9345, result=None):
     from .update import atomic_write
 
     try:
@@ -65,6 +65,7 @@ def track_opponents(store, week, directory, cutoff, games=None, *, threshold=0.0
         label = f"week{week:02}-{utc():%Y%m%dT%H%M%S%fZ}"
         # Record pre-lock revisions before doing optional analyses.
         edit = []
+        complete = True
         if games:
             view = make_week(store, week, cutoff, available_by=cutoff)
             edit = [game for game in view.games if game.key in games and game.status == "upcoming"]
@@ -73,8 +74,11 @@ def track_opponents(store, week, directory, cutoff, games=None, *, threshold=0.0
                 history = list(historical_views(store, week, cutoff, available_by=cutoff))
                 field = train(sorted(view.people), [(v.week, v.games) for v in history])
                 forecast = build_forecast(store, view, edit, history, games, cutoff, names=EXPERIMENTS, field=field)
+                if result is not None:
+                    result["pooled"] = forecast
                 coverage = record(store, forecast.examples, forecast.blocks, forecast.metadata)
             coverage.missing += len(games) - len(edit)
+            complete = not coverage.missing and not coverage.retained
             print(forecast_status(coverage, len(games)))
         settle(store, week, cutoff)
         prospective_report(store, week, directory, label)
@@ -101,8 +105,10 @@ def track_opponents(store, week, directory, cutoff, games=None, *, threshold=0.0
             atomic_write(path, rival_markdown(store, view, prices, forecast, rivals, threshold,
                                               forecast_reliability(store, week)))
             print(f"Opponent report: {path}")
+        return complete
     except Exception as exc:
         print(f"Opponent tracking incomplete: {exc}", file=sys.stderr)
+        return False
 
 
 def decision_impact(store, week, args):

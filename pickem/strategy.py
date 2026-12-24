@@ -331,6 +331,7 @@ def run_tracking(store, through, directory, *, make_picks=False, cutoff=None):
     from .update import atomic_write
 
     at = utc(cutoff)
+    complete = True
     for cohort in ledger.cohorts(store):
         if through < cohort["first_week"]:
             continue
@@ -362,6 +363,7 @@ def run_tracking(store, through, directory, *, make_picks=False, cutoff=None):
             path = directory / f"prospective-{cohort['season']}-cohort{cohort['id']}-{report_at:%Y%m%dT%H%M%S%fZ}.md"
             report = markdown(store, cohort, through, at)
             if warnings:
+                complete = False
                 report += "\n## Tracking warnings\n\n" + "".join(f"- {warning}\n" for warning in warnings)
             atomic_write(path, report)
             print(f"Prospective report: {path}")
@@ -370,7 +372,9 @@ def run_tracking(store, through, directory, *, make_picks=False, cutoff=None):
         except ValueError as exc:
             if not make_picks:
                 raise
+            complete = False
             print(f"Prospective cohort {cohort['id']} paused: {exc}")
+    return complete
 
 
 def strategy_command(store, args):
