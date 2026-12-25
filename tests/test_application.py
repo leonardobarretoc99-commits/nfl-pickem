@@ -27,6 +27,53 @@ import test_update as fixture
 
 
 class ProfileTests(unittest.TestCase):
+    def test_monitoring_publication_and_cleanup(self):
+        profile = self.before_first()
+        root = profile.reports
+        self.assertEqual(self.cli("run","--dry-run")[0],0)
+        index = root/"latest/index.html"
+        original = index.read_bytes()
+        tables = root/"latest/opponents-tables.md"
+        self.assertFalse(tables.exists())
+        with patch("pickem.update.run_update",side_effect=AssertionError), \
+             patch("pickem.notifications.deliver",side_effect=AssertionError), \
+             patch("pickem.analytics.build",side_effect=AssertionError):
+            code,out = self.cli("opponents","report","--markdown","--csv","--opponent","Entry B",
+                                "--opponent","entry c","--through","1","--league-spectrum")
+            self.assertEqual(code,0,out)
+            self.assertEqual(tables.read_text(),out)
+            self.assertIn("C · Entry B",out)
+            self.assertIn("C · Entry C",out)
+            self.assertIn("D · League",out)
+            self.assertIn("hidden",(root/"latest/opponents.csv").read_text())
+            self.assertIn("C · Entry B",(root/"latest/opponents-graphs.html").read_text())
+            self.assertEqual(index.read_bytes(),original)
+            self.assertEqual(self.cli("opponents","report")[0],0)
+            self.assertNotIn("C · Entry B",tables.read_text())
+            self.assertFalse((root/"latest/opponents.csv").exists())
+        saved = tables.read_bytes()
+        with patch("pickem.opponent_workflow.rival_markdown",side_effect=ValueError("incomplete")):
+            self.assertEqual(self.cli("run","--dry-run")[0],1)
+        self.assertEqual(index.read_bytes(),original)
+        self.assertEqual(self.cli("run","--dry-run")[0],0)
+        self.assertEqual(tables.read_bytes(),saved)
+        self.assertEqual(self.cli("report","--revision","1")[0],0)
+        archive = root/"1"
+        target = archive/"targets/demo/result.json"
+        target.parent.mkdir(parents=True)
+        target.write_text("evidence")
+        (archive/"unknown.md").write_text("keep")
+        self.assertIn("Would remove",self.cli("cleanup")[1])
+        self.assertTrue((archive/"index.html").exists())
+        self.assertEqual(self.cli("cleanup","--apply")[0],0)
+        self.assertFalse((archive/"index.html").exists())
+        self.assertEqual(target.read_text(),"evidence")
+        self.assertTrue((archive/"unknown.md").exists())
+        self.assertEqual(self.cli("report","--revision","1")[0],0)
+        self.assertTrue((archive/"index.html").exists())
+        self.assertEqual(self.cli("target","--revision","1","--opponent","Entry B")[0],0)
+        self.assertEqual(len(self.calls),2)
+
     setUp = fixture.UpdateTests.setUp
     save = fixture.UpdateTests.save
     captures = fixture.UpdateTests.captures
@@ -169,7 +216,7 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(len(d["history"]), 1)
             self.assertTrue(all(g["forecast"] for g in d["games"]))
             self.assertEqual(d["position"]["remaining"], 3)
-        self.assertTrue((p.reports / "1" / "email-reminder.html").exists())
+        self.assertTrue((p.reports / "latest" / "email-reminder.html").exists())
         self.assertEqual(self.cli("report", "--preview")[0], 0)
         self.assertEqual(len(self.calls), 2)
 
@@ -177,7 +224,7 @@ class ProfileTests(unittest.TestCase):
         p = self.before_first()
         code, out = self.cli("run", "--dry-run", "--objective", "weekly-prize")
         self.assertEqual(code, 0, out)
-        directory = p.reports / "1"
+        directory = p.reports / "latest"
         ordinary = (directory / "analysis.md").read_text()
         self.assertIn("percentage points", ordinary)
         self.assertNotIn("game importance", ordinary.lower())
@@ -193,7 +240,7 @@ class ProfileTests(unittest.TestCase):
             self.assertIn("8 possible slates", md)
             self.assertIn("weekly catch", md)
             self.assertNotIn("Root for", md)
-            path = next(directory.glob("targets/*/target.md"))
+            path = next((p.reports / "1").glob("targets/*/target.md"))
             result = json.loads(path.with_name("result.json").read_text())
             data = json.loads(original)
             with self.assertRaisesRegex(DataError, "different rules or league"):
@@ -224,7 +271,7 @@ class ProfileTests(unittest.TestCase):
         with journal(p.folder, p.identity) as db:
             self.assertEqual(db.execute("SELECT data FROM reports").fetchone()[0], original)
         self.assertEqual(self.cli("run", "--dry-run")[0], 0)
-        self.assertIn("Objective **total**", (p.reports / "2" / "decision.md").read_text())
+        self.assertIn("Objective **total**", (p.reports / "latest" / "decision.md").read_text())
         self.assertEqual(self.cli(*command), (0, md))
 
     def test_markdown_all_cohorts_and_offline_recovery(self):
@@ -237,7 +284,7 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(code, 0, out)
         code, out = self.cli("run", "--dry-run")
         self.assertEqual(code, 0, out)
-        directory = p.reports / "1"
+        directory = p.reports / "latest"
         files = {path.name: path.read_text() for path in directory.glob("*.md")}
         self.assertEqual(set(files), {
             "analysis.md", "decision.md", "prospective-cohort1.md", "prospective-cohort2.md",
@@ -264,13 +311,13 @@ class ProfileTests(unittest.TestCase):
                 self.assertEqual((directory / name).read_text(), body)
             (directory / "analysis.md").unlink()
             self.assertEqual(self.cli("report", "--revision", "1")[0], 0)
-            self.assertEqual((directory / "analysis.md").read_text(), files["analysis.md"])
+            self.assertEqual((p.reports / "1" / "analysis.md").read_text(), files["analysis.md"])
         self.assertEqual(len(self.calls), 2)
 
     def test_legacy_revision_uses_saved_decision_only(self):
         p = self.before_first()
         self.assertEqual(self.cli("run", "--dry-run")[0], 0)
-        decision = (p.reports / "1" / "decision.md").read_text()
+        decision = (p.reports / "latest" / "decision.md").read_text()
         with journal(p.folder, p.identity) as db, db:
             db.execute("UPDATE reports SET data=json_remove(data, '$.markdown', '$.tracking_incomplete')")
         code, text = self.cli("report", "--markdown")
@@ -290,7 +337,7 @@ class ProfileTests(unittest.TestCase):
         p = self.before_first()
         with patch("pickem.opponent_workflow.rival_markdown", side_effect=ValueError("incomplete")):
             self.assertEqual(self.cli("run", "--dry-run")[0], 1)
-        code, text = self.cli("report", "--markdown")
+        code, text = self.cli("report", "--revision", "1", "--markdown")
         self.assertEqual(code, 0, text)
         self.assertIn("Incomplete tracking", text)
         self.assertIn("Detailed report unavailable", (p.reports / "1" / "opponents-rivals.md").read_text())
@@ -396,8 +443,8 @@ class ProfileTests(unittest.TestCase):
         code, out = self.cli("run", "--dry-run")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.calls, ["nflverse"])
-        self.assertTrue((p.reports / "1" / "email-weekly.html").exists())
-        text = (p.reports / "1" / "analysis.md").read_text()
+        self.assertTrue((p.reports / "latest" / "email-weekly.html").exists())
+        text = (p.reports / "latest" / "analysis.md").read_text()
         self.assertEqual(text.count("No editable games remained"), 2)
         self.assertIn("No strategy cohorts enrolled", text)
         self.assertIn("Individual opponent evaluation", text)

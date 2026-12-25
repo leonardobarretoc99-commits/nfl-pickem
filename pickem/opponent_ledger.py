@@ -163,6 +163,12 @@ def record_context(store, examples, relevant):
                                  (row["id"], now, payload))
 
 
+def verified_choices(game, roster, lock, cutoff, observed, conflicts):
+    """Use exactly the same reveal gate for settlement and offline inspection."""
+    if game and lock and lock <= cutoff and observed and observed >= lock and not conflicts:
+        return visible_result(game, roster)
+
+
 def settle(store, through, cutoff):
     cutoff = stamp(cutoff)
     weeks = store.query("""SELECT DISTINCT week FROM opponent_forecasts WHERE season=? AND league_id=? AND week<=?""",
@@ -186,8 +192,7 @@ def settle(store, through, cutoff):
                 old = latest_reveal(store, key)
                 if not earliest or (earliest > cutoff and not old):
                     continue
-                choices = (visible_result(game, roster) if game and lock and lock <= cutoff
-                           and view.group["observed_at"] >= lock and not conflicts else None)
+                choices = verified_choices(game, roster, lock, cutoff, view.group["observed_at"], conflicts)
                 # Reconciled kickoff moving later cannot reopen a recorded lock.
                 state = {"earliest_lock": earliest, "lock": lock, "choices": choices}
                 if json.dumps(state, sort_keys=True) == json.dumps({key: old.get(key) for key in state}, sort_keys=True):

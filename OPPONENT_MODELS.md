@@ -1,4 +1,8 @@
-# Opponent modeling in v0.5.0
+# Opponent modeling
+
+See [v0.8.0 prospective monitoring](docs/opponent-monitoring.md) for exact benchmark formulas, prediction-time evidence, uncertainty, team neutralization and interpretation. The original modeling study follows.
+
+## v0.5.0 study
 
 The original opponent model remains the operational default. The partially pooled `pooled-history` model is an executable prospective challenger. It lowered conditional selection log loss from 0.5828 to 0.5666 in a four-week retrospective holdout, while worsening favorite-share MAE from 4.10 to 4.56 percentage points. The strict replay yielded a single scored week. That evidence supports recording and comparing the challenger prospectively.
 
@@ -23,7 +27,7 @@ The pipeline constructs one candidate row per active entry per matchup. Each row
 | Closing-price sensitivity | Adds indicative untimed NFL schedule lines and prices to the retrospective dataset, with eligible pre-lock prices preferred when present. | 208 market examples. This is a diagnostic for the possible effect of additional line data. |
 | Prospective | Uses real recording time, a dual observed/ingested cutoff for sources, and agreed lock timing. The latest revision before all applicable locks is scored when the picks are revealed. | The v0.5.0 opponent ledger will start collecting on enablement. The tests use synthetic forecasts and reveals. |
 
-Public share, favorite orientation, Yahoo spread, home advantage, divisional grouping, kickoff-derived primetime, week, and team IDs are used where reconcilable. The market features use the estimated favorite cover probability conditional on a decisive ATS result, the signed Yahoo-to-book line move, and a nonlinear signed popularity gap. Estimated cover and timing provenance come from existing stores. Primetime is an Eastern kickoff-hour proxy. Actual broadcast windows, which sportsbook an opponent used, and the precise timing of hidden submissions are unavailable. Historical replay at a fixed lock offset provides no usable variation for estimating a time-to-lock effect. Prospective forecasts archive their time-to-lock as context.
+Public share, favorite orientation, Yahoo spread, home advantage, divisional grouping, kickoff-derived primetime, week, and team IDs are used where reconcilable. The market features use the estimated favorite cover probability conditional on a decisive ATS result, the signed Yahoo-to-book line discrepancy, and a nonlinear signed popularity gap. Estimated cover and timing provenance come from existing stores. Primetime is an Eastern kickoff-hour proxy. Actual broadcast windows, which sportsbook an opponent used, and the precise timing of hidden submissions are unavailable. Historical replay at a fixed lock offset provides no usable variation for estimating a time-to-lock effect. Prospective forecasts archive their time-to-lock as context.
 
 Behavioral summaries are built from earlier periods and include favorite, consensus, selected-team popularity, home, large-spread and recent preferences, submission history, and a favorite-team minus underdog-team history signal. Strict replay forms those summaries using eligible prior captures. ATS hits are strongly shrunk. Residual points subtract the expected ATS points of the selected side where odds exist. The standings experiment interacts consensus with the deficit to a prize position relative to remaining current-period games and with the size of the lead over the next entry. Archived weeks chiefly support boundary standings. The data are too sparse to reconstruct reliable within-week strategic responses over the whole season.
 

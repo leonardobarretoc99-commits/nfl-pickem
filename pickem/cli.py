@@ -111,6 +111,13 @@ def cli_parser():
         action = opponent_actions.add_parser(name)
         action.add_argument("--through", type=int)
         action.add_argument("--report-dir", type=Path, default=Path("reports"))
+        if name == "report":
+            action.set_defaults(application=True, report_dir=None)
+            action.add_argument("--profile", default="default")
+            action.add_argument("--opponent", action="append", default=[])
+            action.add_argument("--opponent-id", action="append", type=int, default=[])
+            for option in ("csv", "markdown", "league-spectrum"):
+                action.add_argument("--" + option, action="store_true")
         if name == "research":
             action.add_argument("--mode", choices=("strict", "retrospective", "closing"), default="strict")
             action.add_argument("--json", action="store_true")
@@ -356,6 +363,10 @@ def main(argv=None):
     args = cli_parser().parse_args(argv)
     store = None
     try:
+        if getattr(args, "opponent_action", None) == "report" and args.report_dir:
+            if args.opponent or args.opponent_id or args.csv or args.markdown or args.league_spectrum:
+                raise DataError("Omit --report-dir for profile monitoring")
+            args.application = False
         if getattr(args, "application", False):
             from .application import execute
             return execute(args) or 0

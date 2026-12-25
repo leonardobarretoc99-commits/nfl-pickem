@@ -20,7 +20,8 @@ from .journal import digest, encode, journal
 from .store import Store
 from .update import atomic_write, update_lock
 
-KINDS = ("reminder", "change", "outlook", "weekly", "failure")
+STANDARD = ("reminder", "change", "outlook", "weekly", "failure")
+KINDS = (*STANDARD, "diagnostic")
 DEFAULTS = dict(
     reminder=30,
     preview=720,
@@ -83,8 +84,8 @@ def preferences(overrides=None):
     recipients = input("Recipient addresses separated by commas (blank disables delivery): ")
     p = dict(DEFAULTS, recipients=[s.strip() for s in recipients.split(",") if s.strip()])
     if p["recipients"]:
-        alerts = input(f"Alerts separated by commas [{','.join(KINDS)}]: ")
-        p["alerts"] = [x.strip() for x in alerts.split(",")] if alerts else list(KINDS)
+        alerts = input(f"Alerts separated by commas, diagnostic optional [{','.join(STANDARD)}]: ")
+        p["alerts"] = [x.strip() for x in alerts.split(",")] if alerts else list(STANDARD)
     p["reminder"] = int(input("Minutes before first lock [30]: ") or 30)
     p["change"] = float(input("Minimum switch benefit in objective units [1]: ") or 1)
     p.update(overrides or {})

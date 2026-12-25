@@ -246,7 +246,7 @@ def rivals(d):
                     pct(s["tie"]),
                     pct(r["season"]["relevance"]),
                     pct(r["weekly"]["relevance"]),
-                    *[pct(r[k]) for k in ("favorite", "consensus", "home", "submission", "ats")],
+                    *[pct(r[k]) for k in ("favorite", "consensus", "home", "ats")],
                     r["n"],
                     r["graded"],
                 ]
@@ -261,7 +261,6 @@ def rivals(d):
                 "Fav.",
                 "Consensus",
                 "Home",
-                "Submit",
                 "ATS",
                 "Picks",
                 "Graded",
@@ -281,7 +280,7 @@ def heat(d):
         '<p class="note">Probability of selecting the Yahoo favorite given submission. These are opponent choices, '
         "not cover odds. Outlined cells show revealed picks with their pre-lock forecast underneath.</p>"
         '<section><h2>Field preferences</h2><div class="legend"><span class="down">Underdog</span> · 50% neutral · '
-        '<span class="mint">Favorite</span> · S = submission probability</div>'
+        '<span class="mint">Favorite</span></div>'
     )
     rows = []
     for g in d["games"]:
@@ -299,7 +298,7 @@ def heat(d):
                 alpha = 0 if p is None else min(0.82, abs(p - 0.5) * 1.9)
                 row.append(
                     f'<div style="padding:9px;background:rgba({rgb},{alpha:.3f});border-radius:6px">'
-                    f'<b>{pct(p)}</b><small>{e(state)} · S {pct(c.get("submission"))}</small></div>'
+                    f'<b>{pct(p)}</b><small>{e(state)}</small></div>'
                 )
         rows.append(row)
     return (
@@ -386,7 +385,6 @@ def strategies(d):
 
 def monitor(d):
     h, q = d["health"], d["quality"]
-    c = q["coverage"]
     out = stats(
         [
             ("Run duration", h["duration"], date(h["started"])),
@@ -414,7 +412,7 @@ def monitor(d):
     )
     out += (
         "<section><h2>Prospective model quality</h2>"
-        f'<p>{c["forecast_games"]} forecast games · {c["revealed_games"]} revealed · {c["scored_games"]} scored · {q["weeks"]} periods. '
+        f'<p>{q["weeks"]} periods. '
         "Earlier retrospective research is excluded. Small samples give weak evidence.</p>"
     )
     rows = [

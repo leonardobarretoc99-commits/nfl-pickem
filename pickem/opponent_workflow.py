@@ -29,7 +29,11 @@ def publish_evaluations(directory, label, data):
 def prospective_report(store, through, directory, label):
     examples, coverage = settled_examples(store, through)
     names = (*BASELINES, *EXPERIMENTS)
-    data = {"mode": "prospective", "coverage": coverage,
+    # The fitted fallback is not an observed national share.
+    missing_public = any(ex.public is None for ex, _ in examples)
+    if missing_public:
+        names = tuple(name for name in names if name != "national")
+    data = {"mode": "prospective", "coverage": coverage, "missing_public": missing_public,
             "all_scored": metrics(examples, names, breakouts=True)}
     publish_evaluations(directory, label, data)
 
@@ -76,6 +80,8 @@ def track_opponents(store, week, directory, cutoff, games=None, *, threshold=0.0
                 forecast = build_forecast(store, view, edit, history, games, cutoff, names=EXPERIMENTS, field=field)
                 if result is not None:
                     result["pooled"] = forecast
+                from .monitoring import annotate
+                annotate(forecast, games)
                 coverage = record(store, forecast.examples, forecast.blocks, forecast.metadata)
             coverage.missing += len(games) - len(edit)
             complete = not coverage.missing and not coverage.retained

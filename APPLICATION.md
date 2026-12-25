@@ -50,11 +50,42 @@ The standard cutoffs and version guards remain active. The archive loader verifi
 - Locked prices must have been acquired before the effective deadline and within the pregame eligibility window. No live play-by-play model exists. If a fully locked slate lacks eligible prices the report omits projections and marks the run incomplete while retaining standings and settlement.
 - Relevance uses a 6,000-draw full-field Highest Cover pilot. Removing a rival must improve the user’s fractional payout to count. Season display always includes entries level or ahead. Strict wins and ties use that pilot. Heat cells use the eligible archived forecast, conditional on submission. A revealed blank, a masked pick and an unknown cell have separate labels.
 - Prospective strategy comparisons stay inside each cohort. Totals include the opening balance. ATS accuracy divides wins by decisive graded selections. Prize ranges exclude unresolved periods. Observed selections still have hypothetical prize estimates.
-- Prospective opponent monitoring uses the latest eligible forecast before reveal, known submissions for choice metrics and game-averaged submission-weighted predicted versus observed favorite shares. Log loss, Brier score and accuracy reuse `opponent_evaluation.binary`. Cover calibration is per cohort using eligible settled favorite forecasts. Calibration bins display at 30 observations. This display threshold has no significance interpretation. Retrospective folds, strict replay, ablations and exploratory comparisons remain separate under `opponents research` and `opponents impact`.
+- Prospective opponent monitoring uses the latest eligible forecast strictly before the verified lock, known submissions for choice metrics and game-averaged submission-weighted predicted versus observed favorite shares. Log loss, Brier score and accuracy reuse `opponent_evaluation.binary`. Cover calibration is per cohort using eligible settled favorite forecasts. Calibration bins display at 30 observations. This display threshold has no significance interpretation. Retrospective folds, strict replay, ablations and exploratory comparisons remain separate under `opponents research` and `opponents impact`.
+
+## Opponent monitoring and retention
+
+Starting in v0.8.0 the ordinary run continues recording pre-lock forecasts, evaluating verified reveals, publishing the five dashboards and detailed Markdown, and handling configured notifications. Expanded monitoring is offline and on demand. Replace the fictional names below with exact local names. Matching ignores case. Repeat names or use `--opponent-id` for an ambiguous name.
+
+```sh
+pickem opponents report
+pickem opponents report --profile default --opponent "Entry B" --opponent "Entry C" --through 16
+pickem opponents report --opponent-id 2 --league-spectrum --csv
+pickem opponents report --opponent "Entry B" --markdown
+pickem cleanup
+```
+
+Every monitoring request replaces the consolidated `opponents-tables.md` and self-contained `opponents-graphs.html` under `~/.pickem/<profile>/reports/latest/`. Use `--markdown` to also print the document. The optional `opponents.csv` includes the entire league and is removed from the next monitoring publication unless requested again. The HTML uses local JavaScript for sorting and filtering. Select a heading in the navigation, then use the individual audit filters for week range, correctness, minimum confidence, predicted side, venue and team. Detailed sections are limited to requested opponents. See [definitions and limitations](docs/opponent-monitoring.md). All outputs are private. Redact a separate copy before sharing anything.
+
+Both report families share one stable directory. Each switch preserves the other family's last generated files. Request monitoring again after new reveals or corrections. Ordinary runs never refresh the expanded files. The POSIX writer lock serializes publishers. A complete presentation is prepared beside the profile, then a relative `latest` link switches atomically. The previous managed files are retired after a successful switch. A failed analytical job leaves the previous successful presentation in place. A failure can still leave a saved revision, accessible with `pickem report --revision N`. Explicit historical exports go to numeric directories and leave latest unchanged. Older Markdown snapshots preserve their original wording. The operations page includes current journal status.
+
+**Retention audit.** Keep the profile journal with its immutable snapshots and frozen replay inputs, the operational database with sources, model runs, strategy and opponent ledgers, raw archives, receipts, policy archives and all numeric target directories. The latter contain cached `result.json` records alongside target presentations. Back up these records even if you discard ordinary HTML.
+
+`pickem cleanup` previews exact paths. Only `pickem cleanup --apply` removes files. It considers direct files in numeric directories corresponding to journal revisions with archived Markdown. Candidates are the five ordinary HTML pages, individual Markdown files with saved bodies and `analysis.md` when every section has a saved body. Skip incomplete historical archives, symlinks, unknown files, previews, standalone timestamped exports, nested targets and latest. Move hand-edited copies out of managed paths before applying. Regenerate via `pickem report --revision N` and use `pickem target --revision N --opponent "Entry B"` for compatible frozen target inputs. No schema upgrade is needed.
+
+**Diagnostic notifications.** Add `diagnostic` to the comma-separated alerts in `pickem setup --preferences` along with any existing choices. It is opt-in. The normal job evaluates descriptive checks without generating expanded files. The existing recipient and event ledger suppresses identical messages. No alert implies a policy recommendation. These screening defaults reduce sensitivity to isolated misses and can still produce false positives.
+
+| Check | Trigger |
+| --- | --- |
+| Model | At least 100 matched picks over the last four observed weeks and Pooled-history log loss at least 10% higher or lower than national or Legacy |
+| Bias | At least 100 picks and favorite, home or confidence error of at least 10 percentage points in the same direction in each of those four weeks |
+| Relevant rival | Season relevance at the configured threshold or higher. At least 20 matched choices in each of two consecutive two-observed-week windows. Recent log loss rises at least 10% and exceeds national |
+| Evidence | At least three games with unresolved evidence or missing eligible forecasts. Check source and lock records |
+
+Set integer environment variables `PICKEM_DIAGNOSTIC_PICKS` (minimum 30), `PICKEM_DIAGNOSTIC_BIAS_PP` or `PICKEM_DIAGNOSTIC_LOSS_PCT` (minimum 1 each) before starting the process. Rival and evidence sample floors are fixed. Use `--relevance` during preferences setup to change the default 5% season threshold. Existing mail settings remain in effect. A dry run previews email locally but can still acquire live odds.
 
 ## Markdown reports
 
-Manual and scheduled analytical runs, including dry runs, publish both formats in the directory containing the printed `index.html`. The default location is `~/.pickem/default/reports/<revision>/`. Idle scheduler checks and schedule-only updates have no analytical revision.
+Manual and scheduled analytical runs, including dry runs, publish both formats in the directory containing the printed `index.html`. The default location is `~/.pickem/default/reports/latest/`. Idle scheduler checks and schedule-only updates have no analytical revision.
 
 | File | Contents |
 | --- | --- |
@@ -63,13 +94,13 @@ Manual and scheduled analytical runs, including dry runs, publish both formats i
 | `prospective-cohort<ID>.md` | One report per enrolled cohort, including a status for future or waiting cohorts |
 | `prospective.md` | Enrollment status when no cohorts exist |
 | `opponents-rivals.md` | Rival intelligence and relevance diagnostics |
-| `opponents-aggregate.md` and `opponents-individual.md` | Prospective opponent evaluation and scoring coverage |
+| `opponents-aggregate.md` and `opponents-individual.md` | Prospective opponent evaluation |
 
-Run `pickem report` to regenerate both formats from the latest saved revision. Use `pickem report --markdown` to regenerate only Markdown and print the exact contents of `analysis.md` to standard output. Add `--profile NAME` or `--revision 3` to select a profile or revision. These operations require no simulations, provider calls or mail delivery. Generated files can be replaced during regeneration. Keep annotations in a separate copy. Review and redact private details before uploading any copy.
+Run `pickem report` to regenerate both formats from the latest successful revision. Use `pickem report --markdown` to regenerate both formats and print the exact contents of `analysis.md` to standard output. Add `--profile NAME` or `--revision 3` to select a profile or revision. These operations require no simulations, provider calls or mail delivery. Generated files can be replaced during regeneration. Keep annotations in a separate copy. Review and redact private details before uploading any copy.
 
 The application captures the original update renderers’ outputs in the same journal revision as the dashboard data. Identical retries reuse the saved reports. A change in section availability can create a new revision. The standalone `pickem update` command retains its timestamped exports.
 
-Check the cutoff and any incomplete tracking warnings. A locked slate has no new recommendations. Unscored evaluations show their coverage. Older revisions lack detailed snapshots, so the application reads the matching model run in read-only mode when available and labels partial summaries from saved dashboard fields. It never substitutes current ledger values or guesses which old timestamped files belong to a revision.
+Check the cutoff and any incomplete tracking warnings. A locked slate has no new recommendations. Unscored evaluations identify unavailable results. Older revisions lack detailed snapshots, so the application reads the matching model run in read-only mode when available and labels partial summaries from saved dashboard fields. It never substitutes current ledger values or guesses which old timestamped files belong to a revision.
 
 ## Scheduling and recovery
 
@@ -92,7 +123,7 @@ The scheduler reads UTC schedule times, including international and postseason g
 
 The runner uses the same nonblocking database lock as the update CLI. Orphaned running jobs become interrupted on the next locked entry. Successful scheduled events are suppressed. Manual runs always check freshness. Fresh schedule and paired prices are reused. Paid request receipts survive interruption. If a charge is uncertain, inspect provider usage and receipts before explicitly authorizing `pickem run --force-odds-refresh`. After exhausted retries, correct inputs and run manually. `pickem status` prints recent structured jobs, delivery counts and the last successful report update. Check the journal and private Markdown files for deeper investigation.
 
-A database commit can precede publication. HTML and Markdown publication is atomic per file. A retry can reuse the saved model run, ledger decisions and projection. For backup, stop scheduling, take SQLite backups of both stores and preserve the private profile, raw archives, receipts and reports. Verify integrity and test restoration separately. Do not copy only a database file with outstanding WAL writes. Preserve the original profile mapping when restoring.
+A database commit can precede publication. Latest profile publication switches a complete file set atomically. A retry can reuse the saved model run, ledger decisions and projection. For backup, stop scheduling, take SQLite backups of both stores and preserve the private profile, raw archives, receipts and reports. Verify integrity and test restoration separately. Do not copy only a database file with outstanding WAL writes. Preserve the original profile mapping when restoring.
 
 ## Delivery and secrets
 

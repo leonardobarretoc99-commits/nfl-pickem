@@ -8,7 +8,7 @@ import time
 import sqlite3
 from uuid import uuid4
 
-from . import analytics, dashboard, markdown, notifications, scheduler, update
+from . import analytics, dashboard, markdown, notifications, publication, scheduler, update
 from .domain import DataError, stamp, utc
 from .journal import encode, journal, last_success
 from .profiles import acquire, check_database, load_profile, setup
@@ -24,6 +24,7 @@ def add_commands(commands):
         ("setup", "Discover an exported league or register an existing store"),
         ("run", "Reconcile, decide, settle, publish and notify"),
         ("report", "Render a saved projection offline"),
+        ("cleanup", "Preview removal of regenerable historical presentations"),
         ("status", "Inspect profile execution and delivery history"),
         ("start", "Enable and run the local scheduler in the foreground"),
         ("stop", "Disable this profile's schedule"),
@@ -65,6 +66,8 @@ def add_commands(commands):
             p.add_argument("--week", type=int)
             p.add_argument("--force-odds-refresh", action="store_true")
             p.add_argument("--objective", choices=OBJECTIVES, help="Override only this execution")
+        if name == "cleanup":
+            p.add_argument("--apply", action="store_true")
         if name == "report":
             p.add_argument("--revision", type=int)
             mode = p.add_mutually_exclusive_group()
@@ -138,7 +141,8 @@ def current_health(db, d):
 
 def report(profile, db, args):
     row = db.execute(
-        "SELECT data FROM reports WHERE id=coalesce(?,(SELECT max(id) FROM reports))", (args.revision,)
+        """SELECT data FROM reports WHERE id=coalesce(?,(SELECT report_id FROM jobs
+        WHERE status='ok' AND report_id IS NOT NULL ORDER BY id DESC LIMIT 1))""", (args.revision,)
     ).fetchone()
     if not row:
         raise DataError("No matching saved report. Run pickem run --dry-run to generate one first.")
@@ -152,14 +156,26 @@ def report(profile, db, args):
             raise DataError("Report email delivery failed. Inspect pickem status.")
         print("Analytical report accepted by SMTP")
         return
-    analysis = markdown.publish(profile, d, directory)
+    if args.revision is None:
+        directory = profile.reports / "latest"
+        with TemporaryDirectory(dir=profile.folder) as temp:
+            analysis = render(profile, d, args, Path(temp))
+            publication.publish(profile.reports, Path(temp))
+    else:
+        analysis = render(profile, d, args, directory)
     if args.markdown:
         print(analysis, end="")
-        return
-    print(dashboard.publish(d, directory))
+    else:
+        print(directory / "index.html")
+        if args.preview:
+            print(directory / "email-report.html")
+
+
+def render(profile, d, args, directory):
+    analysis = markdown.publish(profile, d, directory)
+    dashboard.publish(d, directory)
     if args.preview:
         notifications.preview(d, notifications.analytical("preview"), directory)
-        print(directory / "email-report.html")
         events = list(notifications.triggers(d, profile.settings, utc()))
         if not events:
             events = [
@@ -167,6 +183,7 @@ def report(profile, db, args):
             ]
         for event in events:
             notifications.preview(d, event, directory)
+    return analysis
 
 
 def settings_for(profile, args, event):
@@ -239,6 +256,7 @@ def job(profile, store, db, event, args):
             "INSERT INTO jobs(event,started,status) VALUES(?,?,'running')", (event.key, started)
         ).lastrowid
     stage, detail, status = "acquisition", None, "interrupted"
+    draft = TemporaryDirectory(dir=profile.folder)
     directory = profile.reports / "alerts"
     data = dict(
         league={"id": profile.league.id, "name": profile.league.name, "season": profile.league.season},
@@ -304,12 +322,14 @@ def job(profile, store, db, event, args):
         data["health"] = latest_health
         with db:
             db.execute("UPDATE jobs SET report_id=? WHERE id=?", (data["revision"], job_id))
-        directory = profile.reports / str(data["revision"])
-        index = dashboard.publish(data, directory)
+        directory = Path(draft.name)
+        dashboard.publish(data, directory)
         markdown.publish(profile, data, directory)
-        print(f"Week {data['week']} · revision {data['revision']} · {index}")
         stage = "notifications"
         alerts = list(notifications.triggers(data, settings, utc()))
+        if "diagnostic" in settings["alerts"]:
+            from .monitor_alerts import for_run
+            alerts.extend(for_run(store, profile.roster, data))
         if dry and not alerts:
             alerts.append(
                 notifications.Alert("outlook", "preview", "League outlook", notifications.summary(data))
@@ -352,7 +372,10 @@ def job(profile, store, db, event, args):
             for g in data["games"]
         ):
             raise DataError("Awaiting updated Yahoo grades")
+        stage = "publication"
+        publication.publish(profile.reports, directory)
         status, stage = "ok", "published"
+        print(f"Week {data['week']} · revision {data['revision']} · {profile.reports / 'latest/index.html'}")
         return 0
     except Exception as exc:
         status = "failed"
@@ -370,12 +393,17 @@ def job(profile, store, db, event, args):
                 "UPDATE jobs SET ended=?,status=?,stage=?,detail=?,seconds=? WHERE id=?",
                 (stamp(), status, stage, detail, time.monotonic() - clock, job_id),
             )
-        if data.get("revision") and stage != "publication" and (directory / "index.html").exists():
-            update.atomic_write(
-                directory / "monitor.html",
-                dashboard.render(current_health(db, data), "monitor"),
-                replace=True,
-            )
+        draft.cleanup()
+        if status == "ok" and data.get("revision"):
+            # A complete monitor is already in the published set. Refresh only its live job overlay.
+            try:
+                update.atomic_write(
+                    profile.reports / "latest/monitor.html",
+                    dashboard.render(current_health(db, data), "monitor"),
+                    replace=True,
+                )
+            except (OSError, sqlite3.Error, ValueError):
+                print("Live job overlay unavailable. See pickem status.")
 
 
 def process(profile, db, args):
@@ -427,8 +455,18 @@ def execute(args):
         elif args.command == "target":
             from .target import execute as target
             target(profile, db, args)
-        elif args.command == "report":
-            report(profile, db, args)
+        elif args.command in ("report", "cleanup", "opponents"):
+            with update.update_lock(profile.database):
+                if args.command == "report":
+                    report(profile, db, args)
+                elif args.command == "cleanup":
+                    publication.cleanup(profile, db, args.apply)
+                else:
+                    from .monitor_report import run
+                    check_database(profile.database, profile.league, profile.roster)
+                    reader = Store.readonly(profile.database, profile.league)
+                    with closing(reader.db):
+                        run(profile, db, reader, args)
         elif args.command == "test-email":
             if not args.dry_run and not profile.settings["recipients"]:
                 raise DataError("Configure recipients with setup --preferences")

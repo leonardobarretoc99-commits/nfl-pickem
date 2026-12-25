@@ -34,6 +34,36 @@ KEY = game_key(2024, 1, "PHI", "GB")
 
 
 class OpponentTests(unittest.TestCase):
+    def test_monitoring_uses_archived_national_and_latest_prelock_only(self):
+        from pickem.monitoring import load, CHALLENGER
+        self.inputs()
+        ledger.migrate(self.store)
+        ex = self.example()
+        predictions = {pid: {"national": .6, "submission": .9, "legacy": .6, CHALLENGER: .7}
+                       for pid in (2, 3)}
+        for at, p in ((AT, .7), ("2024-09-08T23:54Z", .8), (LOCK, .9)):
+            predictions[2][CHALLENGER] = p
+            with patch("pickem.opponent_ledger.stamp", return_value=stamp(at)):
+                ledger.record(self.store, [ex], [predictions], {"version": "test"})
+
+        def current():
+            return [r for r in load(self.store, 1, {1, 2, 3})[0] if r.key == KEY]
+
+        self.assertEqual(current()[0].status, "hidden")
+        self.capture(group().replace(b"<td>--</td>", b"<td>GB</td>"), "2024-09-09T01:00Z")
+        later = spread_only().replace(b"60%", b"90%").replace(b"40%", b"10%")
+        self.capture(later, "2024-09-09T01:01Z")
+        a, b = current()
+        self.assertEqual(a.probabilities["national"], .6)
+        self.assertTrue(a.matched)
+        self.assertEqual(a.p, .8)
+        self.assertEqual(a.evidence["revision"], 2)
+        self.assertEqual(a.home, "PHI")
+        self.assertEqual(b.status, "blank")
+        self.capture(spread_only(phi_line=4), "2024-09-09T01:02Z")
+        self.assertEqual(current()[0].status, "unresolved")
+        self.assertIsNone(current()[0].actual)
+
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.store = Store(self.root / "test.sqlite", LEAGUE)
@@ -156,6 +186,26 @@ class OpponentTests(unittest.TestCase):
         self.assertIsNone(examples[0][0].game.resolved_winner)
         self.assertEqual(len(self.store.query("SELECT * FROM opponent_reveals")), 1)
         self.assertEqual(len(self.store.query("SELECT * FROM opponent_forecasts")), 2)
+        from pickem.monitoring import load
+        def observations():
+            return [r for r in load(self.store,1,{1,2,3})[0] if r.key==KEY]
+        rows = observations()
+        self.assertEqual(len(rows),2)
+        self.assertEqual(rows[0].evidence["revision"],1)
+        self.assertEqual(rows[0].probabilities["legacy"],.4)
+        self.assertEqual(rows[0].status,"revealed")
+        self.assertEqual(rows[1].status,"blank")
+        self.assertFalse(rows[0].matched)
+        self.assertEqual(rows,observations())
+        self.capture(group().replace(b"<td>--</td>",b"<td>Phi</td>"),"2024-09-09T03:00Z")
+        corrected = observations()
+        self.assertEqual(len(corrected),2)
+        self.assertEqual(corrected[0].actual,"PHI")
+        self.assertEqual(len(self.store.query("SELECT * FROM opponent_reveals")),1)
+        with self.store.transaction():
+            self.store.db.execute("UPDATE snapshots SET acquired_at=? WHERE id=?",
+                                  (stamp(LOCK),ex.sources["performance"]))
+        self.assertEqual(observations()[0].status,"missing forecast")
 
     def test_forecast_rejects_late_source_and_unconfirmed_batch(self):
         self.inputs()

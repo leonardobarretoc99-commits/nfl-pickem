@@ -154,10 +154,10 @@ python -m pickem opponents research --mode retrospective
 python -m pickem opponents research --mode closing
 python -m pickem opponents impact --week 15 --as-of 2026-12-17T17:32:05Z
 python -m pickem opponents settle --through 15
-python -m pickem opponents report --through 15
+python -m pickem opponents report --through 15 --report-dir reports
 ```
 
-Use the `--as-of` timestamp of a stored and reconciled slate for impact analysis. `opponents settle` updates revealed selections immediately after a valid Group Picks capture, including before NFL results. `opponents report` reads the current settlement ledger. Research and impact reports are retrospective experiments. The opponent ledger requires a durable pre-lock write for prospective eligibility.
+Use the `--as-of` timestamp of a stored and reconciled slate for impact analysis. `opponents settle` updates revealed selections immediately after a valid Group Picks capture, including before NFL results. `opponents report --report-dir reports` retains the standalone settlement report. Omit `--report-dir` to use [profile monitoring](APPLICATION.md#opponent-monitoring-and-retention). Research and impact reports are retrospective experiments. The opponent ledger requires a durable pre-lock write for prospective eligibility.
 
 To enroll a paired strategy comparison, choose a future scoring period and pass the original cohort ID. Both comparison strategies open from the same Weekly Performance snapshot and maintain separate hypothetical scores.
 

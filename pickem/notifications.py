@@ -221,7 +221,7 @@ def analytical_sections(d):
                 c = g["cells"].get(r["id"], {})
                 forecast = pct(c.get(d["assumptions"]["model"]))
                 actual = c.get("team") or c.get("state", "unknown")
-                values.append(f'{r["name"]}: {forecast} ({actual}; submit {pct(c.get("submission"))})')
+                values.append(f'{r["name"]}: {forecast} ({actual})')
             predictions.append((title, "\n".join(values)))
     sections.append(("Recommended selections · archived at cutoff", picks))
     rivals = []
@@ -232,7 +232,7 @@ def analytical_sections(d):
                 r["name"],
                 f'Season #{s["rank"]} · {s["points"]} pts ({s["gap"]:+}) · week #{w["rank"]} · {w["points"]} pts\n'
                 f'You ahead {pct(s["beat"])} · tie {pct(s["tie"])} · relevance season {pct(s["relevance"])} / week {pct(w["relevance"])}\n'
-                f'Favorite {pct(r["favorite"])} · consensus {pct(r["consensus"])} · home {pct(r["home"])} · submit {pct(r["submission"])} · ATS {pct(r["ats"])} · {r["n"]} picks',
+                f'Favorite {pct(r["favorite"])} · consensus {pct(r["consensus"])} · home {pct(r["home"])} · ATS {pct(r["ats"])} · {r["n"]} picks',
             )
         )
     sections.append(("Relevant competitors · full field remains in optimizer", rivals))

@@ -13,7 +13,9 @@ def percentage(value):
 
 def table(lines, header, rows):
     lines.extend(["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"])
-    lines.extend("| " + " | ".join(map(str, row)) + " |" for row in rows)
+    for row in rows:
+        cells = ("Pooled-history" if item == CHALLENGER else str(item) for item in row)
+        lines.append("| " + " | ".join(cells) + " |")
     lines.append("")
 
 
@@ -35,15 +37,13 @@ def evaluation_markdown(data, target):
             "prospective": "Scores use the latest durable forecast before every applicable reconciled lock.",
         }[mode]
         lines.extend([note, ""])
+    if data.get("missing_public"):
+        lines.extend(["Yahoo national unavailable on the complete sample. Use opponents report for matched comparisons.", ""])
     if "feature_games" in data:
         lines.extend([f"{data['feature_games']} of {data['eligible_revealed_games']} revealed matchups "
                       f"had eligible examples. {data['public_games']} had national percentages and "
                       f"{data['priced_games']} had market features. Tuning selected "
                       f"`{data['training_spec_selected_on_tuning_only'] or 'none'}`.", ""])
-    if "coverage" in data:
-        c = data["coverage"]
-        lines.extend([f"{c['scored_games']} scored / {c['revealed_games']} reconciled reveals / "
-                      f"{c['forecast_games']} tracked games.", ""])
     for name in ("tuning", "holdout", "all_scored"):
         if name not in data:
             continue
@@ -89,14 +89,11 @@ def evaluation_markdown(data, target):
                  percentage(row.get("accuracy")), " to ".join(number(v, 4) for v in row["log_loss_difference_95_by_week"][0])
                  if row.get("log_loss_difference_95_by_week") else "—") for model, row in scores.items()
             ])
-            submission = segment["submission"]
-            lines.extend([f"Submission across {submission['n']} opportunities had log loss "
-                          f"{number(submission.get('log_loss'))} and Brier {number(submission.get('brier'))}. "
-                          "Intervals resample whole weeks and are descriptive with few weeks.", ""])
+            lines.extend(["Intervals resample whole weeks and are descriptive with few weeks.", ""])
             if name != "tuning":
                 for group, values in segment.get("breakouts", {}).items():
                     lines.extend([f"### {group.title()}", ""])
-                    table(lines, ("Group", "Picks", "National LL", "Legacy LL", "Challenger LL"), [
+                    table(lines, ("Group", "Picks", "National LL", "Legacy LL", "Pooled-history LL"), [
                         (label, next(iter(record.values()))["n"],
                          *(number(record.get(model, {}).get("log_loss")) for model in ("national", LEGACY, CHALLENGER)))
                         for label, record in values.items()
@@ -124,11 +121,11 @@ def rival_markdown(store, view, prices, forecast, relevances, threshold, reliabi
         rows.append((view.people[pid]["name"].replace("|", "&#124;"), p.get("rank", "—"),
                      f"{p.get('relative', 0):+}", *(percentage(relevances[s]["probabilities"][pid]) for s in scope_names),
                      p["made"], percentage(0.5 + p["favorite_history"]), percentage(0.5 + p["consensus_history"]),
-                     percentage(0.5 + p["home_history"]), percentage(p["submission_history"]),
+                     percentage(0.5 + p["home_history"]),
                      percentage(0.5 + p["ats_history"]), p["graded"], reliability.get(pid, {}).get("n", 0),
                      number(reliability.get(pid, {}).get("log_loss"))))
     table(lines, ("Rival", "Season rank", "Points vs us", *scope_names, "Picks", "Favorite", "Consensus", "Home",
-                  "Submit", "ATS", "ATS sample", "Scored forecasts", "Forecast LL"), rows)
+                  "ATS", "ATS sample", "Scored forecasts", "Forecast LL"), rows)
     lines.extend(["### Behavioral evidence", "",
                   "Rates are shrunk toward their stated prior. ATS uses 90 prior decisions at 50%. "
                   "Team terms measure residual log odds after controlling for shared game and general participant "
@@ -157,15 +154,15 @@ def rival_markdown(store, view, prices, forecast, relevances, threshold, reliabi
     table(lines, ("Rival", "Largest team effects", "Cover / line / value", "Priced grades",
                   "Points residual pp", "Large-spread favorite Δ pp", "Recent favorite Δ pp"), rows)
     lines.extend(["### Editable games", "",
-                  "Rival entries show favorite-selection probability given submission, followed by submission probability. "
+                  "Rival entries show favorite-selection probability given submission. "
                   "League estimates weight each conditional forecast by its submission probability.", ""])
-    table(lines, ("Game", "Cover favorite / dog", "National", "League legacy", "League challenger",
+    table(lines, ("Game", "Cover favorite / dog", "National", "League legacy", "League Pooled-history",
                   *(view.people[pid]["name"].replace("|", "&#124;") for pid in people)), [
         (f"{ex.game.favorite} vs {ex.game.underdog}", " / ".join(percentage(x) for x in prices[ex.game.key]["probabilities"][:2]),
          percentage(ex.public), *(percentage(sum(p[name] * p["submission"] for p in block.values())
                                               / sum(p["submission"] for p in block.values()))
                                    for name in (LEGACY, CHALLENGER)),
-         *(f"{percentage(block[pid][CHALLENGER])} / {percentage(block[pid]['submission'])}" for pid in people))
+         *(percentage(block[pid][CHALLENGER]) for pid in people))
         for ex, block in zip(forecast.examples, forecast.blocks, strict=True)
     ])
     for scope, data in relevances.items():
@@ -194,7 +191,7 @@ def impact_markdown(result, people=None):
         seed = row["seed"]
         lines.extend([f"## Seed {seed}", ""])
         table(lines, ("Evaluation model", "Selection policy", "Weekly EV", "Season EV", "Total EV", "Expected points",
-                      "Objective Δ vs legacy", "Paired 95% interval", "Simplified rivals", "Switches vs challenger"), [
+                      "Objective Δ vs legacy", "Paired 95% interval", "Simplified rivals", "Switches vs Pooled-history"), [
             (evaluator, label, number(stats["weekly_ev"], 2), number(stats["season_ev"], 2),
              number(stats["total_ev"], 2), number(stats["accuracy"], 2),
              number(stats["delta_vs_legacy"]["difference"], 2),
@@ -219,7 +216,7 @@ def impact_markdown(result, people=None):
                 for i, (pid, p) in enumerate(by_pid.items(), 1)]
         if rows:
             lines.extend(["", "### Probability of finishing strictly above each relevant rival", ""])
-            table(lines, ("Evaluation model", "Prize scope", "Rival", "Legacy slate", "Challenger slate"), rows)
+            table(lines, ("Evaluation model", "Prize scope", "Rival", "Legacy slate", "Pooled-history slate"), rows)
     lines.extend(["## Relevance across seeds", ""])
     table(lines, ("Scope", "Threshold", "Always included", "Included at least once", "Jaccard"), [
         (scope, percentage(cutoff), row["intersection"], row["union"], number(row["jaccard"], 2))

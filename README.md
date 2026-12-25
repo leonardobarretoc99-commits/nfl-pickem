@@ -110,7 +110,9 @@ The foreground runner uses scheduled kickoff times to plan previews, pre-lock ch
 
 ## Reports
 
-Each analytical run saves the HTML dashboards, detailed Markdown files and a combined `analysis.md` together under the profile’s `reports/<revision>/` directory. The combined file contains private league information. Review and redact a copy before sharing it.
+v0.8.0 adds offline [opponent monitoring](APPLICATION.md#opponent-monitoring-and-retention). Use `pickem opponents report` for the league or add `--opponent "Entry B" --csv` for detail and an observation export. The latest directory holds `opponents-tables.md` and `opponents-graphs.html` separately from ordinary reports. Browse the [fictional example](docs/examples/v08/opponents-tables.md) and [metric definitions](docs/opponent-monitoring.md). Use `pickem cleanup` to preview disposable historical presentations. Explicit revision exports and frozen target results retain numeric paths.
+
+Each analytical run saves the HTML dashboards, detailed Markdown files and a combined `analysis.md` together under the profile’s `reports/latest/` directory. The combined file contains private league information. Review and redact a copy before sharing it.
 
 ```sh
 pickem report                     # Rebuild both formats offline
