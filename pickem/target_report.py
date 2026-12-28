@@ -116,6 +116,8 @@ def render(data, result, html=False):
             doc.note(f"Taking {other} instead gives {pct(row['other_gain'])} chance to gain a point. "
                      "A cover only gains ground when the rival does not also score.")
     doc.title("Search and evidence")
+    if result.get("fallback"):
+        doc.note(f"Automatic search used coordinate because {result['fallback']}.")
     doc.note(f"Requested {opt['search']} · {result['possible']:,} possible slates · "
              f"{opt['training']:,} optimization draws (seed {opt['seed']}) · "
              f"{opt['draws']:,} evaluation draws (seed {opt['seed'] + 1}). "

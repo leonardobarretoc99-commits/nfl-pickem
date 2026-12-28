@@ -87,7 +87,18 @@ pickem run
 pickem report
 ```
 
-To retain a larger simulation budget add `--optimization-simulations 20000 --simulations 50000` at setup. The default is 6,000 search draws and 12,000 evaluation draws. Use `setup --preferences` to revise notification and execution settings. The default model remains legacy.
+### Optimizer refinement in v0.9.0
+
+New profiles and standalone decisions use automatic search, 20,000 optimization draws and 100,000 independent evaluation draws. Existing profiles keep their stored budgets. Single search is the default. For total expected payout, consolidated mode validates the top ten slates on 50,000 fresh draws before final evaluation. Legacy is the default opponent model.
+
+Use `pickem run --optimization-mode consolidated` once. For persistent settings on an existing profile, run the following command once, then use `pickem run` as usual.
+
+```sh
+pickem setup --preferences --optimization-mode consolidated --search auto \
+  --optimization-simulations 20000 --candidates 10 --validation-simulations 50000 --simulations 100000
+```
+
+Use `--optimization-mode single` for other objectives. The League outlook and `analysis.md` include the selection stages, runtimes and paired results. See the [operator guide](APPLICATION.md#optimizer-refinement-in-v090) and [synthetic benchmarks](docs/optimizer-refinement.md).
 
 ### Competitive analysis
 

@@ -18,6 +18,8 @@ from .state import historical_views, make_week, rows_by_key
 
 POLICIES = ("optimizer", "highest cover", "national majority", "league majority",
             "selective contrarian", "line movement", "random")
+# An omitted cohort budget has always meant 6k, including comparisons copied from a parent.
+COHORT_DEFAULT_DRAWS = 6_000
 CONFLICTS = {"grade", "join", "roster", "score", "rank", "timestamp"}
 SOURCES = ("group", "distribution", "performance", "schedule")
 
@@ -306,8 +308,9 @@ def generate(store, cohort, week, cutoff):
             if config["objective"] == "accuracy":
                 priced_mask = branch_benchmarks["highest cover"]
             else:
+                requested = config["optimization_simulations"]
                 draws = search_simulations(len(edit), config["objective"], config["search"],
-                                           config["optimization_simulations"])
+                                           COHORT_DEFAULT_DRAWS if requested is None else requested)
                 scenarios = simulate(store.league, counterfactual, pending, prices, field,
                                      list(future_periods(store, view)), draws, config["seed"], **simulation_options)
                 starts = [mask for label, mask in branch_benchmarks.items() if label != "saved picks"]

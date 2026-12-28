@@ -119,11 +119,50 @@ The scheduler reads UTC schedule times, including international and postseason g
 | --quota | Warn at 10 remaining reported credits |
 | --relevance | 0.05 presentation threshold |
 | --model | legacy, with pooled-history opt-in |
-| --optimization-simulations / --simulations | 6,000 search and 12,000 independent evaluation draws |
+| --search / --optimization-mode | auto / single |
+| --optimization-simulations / --simulations | 20,000 search and 100,000 independent evaluation draws for new profiles |
+| --candidates / --validation-simulations | 10 retained slates and 50,000 validation draws in consolidated mode |
 
 The runner uses the same nonblocking database lock as the update CLI. Orphaned running jobs become interrupted on the next locked entry. Successful scheduled events are suppressed. Manual runs always check freshness. Fresh schedule and paired prices are reused. Paid request receipts survive interruption. If a charge is uncertain, inspect provider usage and receipts before explicitly authorizing `pickem run --force-odds-refresh`. After exhausted retries, correct inputs and run manually. `pickem status` prints recent structured jobs, delivery counts and the last successful report update. Check the journal and private Markdown files for deeper investigation.
 
 A database commit can precede publication. Latest profile publication switches a complete file set atomically. A retry can reuse the saved model run, ledger decisions and projection. For backup, stop scheduling, take SQLite backups of both stores and preserve the private profile, raw archives, receipts and reports. Verify integrity and test restoration separately. Do not copy only a database file with outstanding WAL writes. Preserve the original profile mapping when restoring.
+
+## Optimizer refinement in v0.9.0
+
+The application uses explicit `run` options first, then saved profile preferences, then new defaults for fields introduced in this release. Older profiles retain their saved search and evaluation counts, including 6,000 and 12,000. Loading an older profile fills in auto, single, ten candidates and 50,000 validation draws in memory. An optimizer-only `setup --preferences` command updates the specified settings without prompting for recipients or changing alerts. Restart a running foreground scheduler to load changed preferences.
+
+For a profile with the desired budgets, `pickem setup --preferences --optimization-mode consolidated` enables validation persistently. To adopt all v0.9.0 budgets at the same time, use the following command.
+
+```sh
+pickem setup --profile default --preferences --search auto --optimization-mode consolidated \
+  --optimization-simulations 20000 --candidates 10 --validation-simulations 50000 --simulations 100000
+```
+
+To return to persistent single mode, use `pickem setup --preferences --optimization-mode single`. For a one-run override, use `pickem run --optimization-mode single` or `pickem run --optimization-mode consolidated`. Standalone `update` and `decide` accept the same six options and use command defaults independently of a profile.
+
+Consolidated mode requires total expected payout and feasible exhaustive search. For accuracy, first-place, prize, weekly or season objectives, specify `--optimization-mode single` when the profile uses consolidation. If no applicable prizes exist, the ordinary objective defaults to accuracy. A coordinate request or a slate outside the exhaustive limit raises an error in consolidated mode. Reduce the optimization budget where feasible or explicitly select single mode. Automatic single search reports why it used coordinate search.
+
+The decision report, consolidated Markdown and League outlook show effective search, stage budgets, seeds, measured runtimes and the original winner. For consolidation the table shows each shortlist rank and its optimization, validation and final EV. A negative final difference means the original winner led on the independent sample. The validation selection stands. The interval covers paired simulation error conditional on the forecasts.
+
+### Live acceptance for v0.9.0
+
+After installing the release in the project environment, check the version and profile. Supply fresh authorized Yahoo exports for a paid period with editable games. Allow time before the first lock. The following sequence performs one live run with email delivery suppressed. It can consume odds credits and record eligible tracking evidence.
+
+```sh
+pickem --version
+pickem status --profile default
+pickem run --profile default --dry-run --objective total --search exhaustive \
+  --optimization-mode consolidated --optimization-simulations 20000 \
+  --candidates 10 --validation-simulations 50000 --simulations 100000
+pickem report --profile default --markdown
+pickem report --profile default
+```
+
+Confirm version 0.9.0, the printed revision and the cutoff in `latest/index.html`. Check the stage counts, the selected row, original rank, switches and signed paired interval against `latest/analysis.md`. Expect the smaller of ten and the number of possible slates. Confirm the same recommendation after offline regeneration. For a later ordinary single-mode check use `pickem run --profile default --dry-run --optimization-mode single` and verify zero validation draws. Each live invocation can refresh prices.
+
+### Prospective tracking
+
+The verified v0.8.0 archive preserves the optimizer, including implicit 6,000-draw settings for existing cohorts. Ordinary profile settings apply to the recommendation. Strategy enrollment pins a separate implementation and configuration. To measure consolidation prospectively, a new cohort with an explicitly versioned consolidated policy is required. The current enrollment command supports single search and the existing opponent comparison. A future policy release must first expose consolidation in enrollment and pin its shortlist, validation budget and streams. At the next eligible scoring period, verify prizes and reconcile the preceding final period, then enroll the new policy before the first lock and run with complete starting captures. See [enrollment details](UPDATE_WORKFLOW.md#prospective-strategy-tracking) and [the optimizer contract](docs/optimizer-refinement.md).
 
 ## Delivery and secrets
 

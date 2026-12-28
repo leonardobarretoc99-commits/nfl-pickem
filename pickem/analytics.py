@@ -277,6 +277,9 @@ def build(store, args, *, view, pending, cutoff, games, run_id, overall, pooled=
         fallback=choices.get("fallback"),
         search=args.search,
         optimization_draws=args.optimization_simulations,
+        optimization_mode=args.optimization_mode,
+        candidates=args.candidates,
+        validation_draws=args.validation_simulations,
     )
     selections = None
     if args.opponent_model != "legacy" and games:
@@ -314,6 +317,7 @@ def build(store, args, *, view, pending, cutoff, games, run_id, overall, pooled=
         run_id=run_id,
         decision_at=overall.get("decision_at"),
         assumptions=assumptions,
+        optimization=overall.get("optimization"),
         sources=source,
         observed={k: getattr(view, k)["observed_at"] for k in source},
         history_sources=snapshots,

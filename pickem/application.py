@@ -16,6 +16,7 @@ from .store import Store
 
 
 def add_commands(commands):
+    from .cli import add_optimization_flags
     from .simulate import OBJECTIVES
     from .target import add_command
 
@@ -38,6 +39,8 @@ def add_commands(commands):
             p.add_argument("--output", type=Path, default=Path("reports/demo"))
             continue
         p.add_argument("--profile", default="default")
+        if name in ("setup", "run"):
+            add_optimization_flags(p, inherit=True)
         if name == "setup":
             p.add_argument("--existing", type=Path, help="Existing SQLite file to register in place")
             p.add_argument("--league", type=Path, default=Path("league.toml"))
@@ -56,8 +59,6 @@ def add_commands(commands):
                 "poll",
                 "quota",
                 "odds_age",
-                "simulations",
-                "optimization_simulations",
             ):
                 p.add_argument("--" + name.replace("_", "-"), type=int)
             p.add_argument("--relevance", type=float)
@@ -188,11 +189,14 @@ def render(profile, d, args, directory):
 
 def settings_for(profile, args, event):
     from .cli import cli_parser
+    from .decision import OPTIMIZATION_DEFAULTS
 
     p = profile.settings
     cfg = cli_parser().parse_args(["update"])
     cfg.profile_run = True
-    cfg.simulations, cfg.optimization_simulations = p["simulations"], p["optimization_simulations"]
+    for key in OPTIMIZATION_DEFAULTS:
+        override = getattr(args, key, None)
+        setattr(cfg, key, p[key] if override is None else override)
     cfg.week = event.week or None
     cfg.opponent_model, cfg.relevance_threshold = p["model"], p["relevance"]
     cfg.odds_max_age_minutes = p["odds_age"]
@@ -203,8 +207,10 @@ def settings_for(profile, args, event):
 
 
 def failure_reason(stage, exc):
-    from .decision import ObjectiveError
+    from .decision import ObjectiveError, OptimizationError
 
+    if isinstance(exc, OptimizationError):
+        return str(exc), "Check pickem run --help for the supported settings."
     if isinstance(exc, ObjectiveError):
         return str(exc), "Choose weekly-first, season-first or accuracy."
     # Never transmit raw exceptions or HTML. Keep categories actionable even without provider logs.
@@ -375,6 +381,11 @@ def job(profile, store, db, event, args):
         stage = "publication"
         publication.publish(profile.reports, directory)
         status, stage = "ok", "published"
+        optimization = data.get("optimization")
+        if optimization:
+            print(f"Optimization · {optimization['effective_mode']} · {optimization['effective_search']}")
+            if optimization["fallback"]:
+                print(f"Automatic search used coordinate because {optimization['fallback']}.")
         print(f"Week {data['week']} · revision {data['revision']} · {profile.reports / 'latest/index.html'}")
         return 0
     except Exception as exc:

@@ -280,6 +280,10 @@ season = [6500, 3000]
         from pickem.policy_archive import APPLICATION
         self.exercise_pinned_pair(APPLICATION)
 
+    def test_archived_v080_pair_generates_and_reuses_both_policies(self):
+        from pickem.policy_archive import V08
+        self.exercise_pinned_pair(V08)
+
     def exercise_pinned_pair(self, archived_version=None):
         from pickem.domain import stamp
         from pickem.policy_archive import ORIGINAL, archived_policy
@@ -497,10 +501,66 @@ season = [6500, 3000]
         kwargs = {"search": "exhaustive", "optimization_simulations": 1000, "as_of": self.clock.isoformat()}
         first, first_games = decide(*args, **kwargs)
         second, second_games = decide(*args, **kwargs)
-        first.pop("optimization_seconds")
-        second.pop("optimization_seconds")
+        for decision in (first, second):
+            decision.pop("optimization_seconds")
+            for field in ("optimization_seconds", "validation_seconds", "evaluation_seconds"):
+                decision["optimization"].pop(field)
         self.assertEqual(first, second)
         self.assertEqual(first_games, second_games)
+
+    def test_consolidated_recovery_and_deterministic_replay(self):
+        self.captures()
+        args = ("--optimization-mode", "consolidated", "--optimization-simulations", "1100",
+                "--validation-simulations", "1200", "--simulations", "1300", "--seed", "55")
+        def interrupt(*common, **options):
+            if common[-1] == 58:
+                raise OSError("Interrupted validation")
+            return simulate(*common, **options)
+        with patch("pickem.decision.simulate", side_effect=interrupt):
+            self.update(*args, status=1, contains="Interrupted validation")
+        self.assertEqual(self.run_rows(), [])
+        self.assertEqual(self.report_paths(), [])
+        self.update(*args)
+        with patch("pickem.decision.simulate", side_effect=AssertionError):
+            self.update(*args, contains="reused run")
+        [run] = self.run_rows()
+        saved = json.loads(run["metadata_json"])["optimization"]
+        repeated, _ = decide(self.store(), 1, "total", 1300, 55, as_of=self.clock.isoformat(),
+                             optimization_mode="consolidated", optimization_simulations=1100,
+                             validation_simulations=1200)
+        for settings in (saved, repeated["optimization"]):
+            for key in ("optimization_seconds", "validation_seconds", "evaluation_seconds"):
+                settings.pop(key)
+        self.assertEqual(saved, repeated["optimization"])
+        self.assertEqual(self.calls, ["nflverse", "The Odds API"])
+
+    def test_invalid_consolidation_fails_before_metered_request(self):
+        self.captures()
+        self.update("--optimization-mode", "consolidated", "--objective", "weekly-first",
+                    status=1, contains="requires the total objective")
+        self.update("--optimization-mode", "consolidated", "--search", "coordinate",
+                    status=1, contains="requires exhaustive search")
+        self.assertEqual(self.calls, ["nflverse"])
+        self.assertEqual(self.run_rows(), [])
+
+    def test_decide_consolidated_json_records_requested_and_effective_settings(self):
+        self.captures()
+        self.update("--optimization-simulations", "1000")
+        code, output = self.cli("decide", "--week", "1", "--as-of", self.clock.isoformat(), "--json",
+                                "--search", "exhaustive", "--optimization-mode", "consolidated",
+                                "--optimization-simulations", "1000", "--candidates", "2",
+                                "--validation-simulations", "1200", "--simulations", "1400")
+        self.assertEqual(code, 0, output)
+        record = json.loads(self.run_rows()[-1]["metadata_json"])
+        self.assertEqual(record["search_configuration"]["candidates"], 2)
+        diagnostics = record["optimization"]
+        self.assertEqual(diagnostics["effective_search"], "exhaustive")
+        self.assertEqual(diagnostics["effective_mode"], "consolidated")
+        self.assertEqual(diagnostics["validation_draws"], 1200)
+        self.assertEqual(diagnostics["evaluation_draws"], 1400)
+        self.assertEqual(diagnostics["retained"], 2)
+        self.assertAlmostEqual(diagnostics["candidates"][diagnostics["selected_rank"] - 1]["final"],
+                               record["selected_metrics"]["total_ev"])
 
     def test_forced_identical_capture_keeps_resolved_request_record(self):
         self.captures()
@@ -609,8 +669,8 @@ season = [6500, 3000]
     def test_game_lock_during_optimization_prevents_publication(self):
         self.captures()
 
-        def finish_late(*args):
-            result = evaluate_slate(*args)
+        def finish_late(*args, **kwargs):
+            result = evaluate_slate(*args, **kwargs)
             self.clock = PHI_KICKOFF
             return result
 

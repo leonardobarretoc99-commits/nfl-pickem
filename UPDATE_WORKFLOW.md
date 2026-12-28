@@ -20,8 +20,11 @@ python -m pickem update
 | `--week 12` | Use this scoring period explicitly. |
 | `--objective total` | Maximize total expected payout by default. Other choices are `accuracy`, `weekly`, and `season`. |
 | `--search auto` | Use exhaustive payout search within the work limit and coordinate search above it. Explicit choices are `exhaustive` and `coordinate`. |
-| `--optimization-simulations 6000` | Set the draw count used to select a slate, from 1,000 to 50,000. |
-| `--simulations 12000`, `--seed 9345` | Set the independent evaluation draw count and base seed. At least 1,000 evaluation draws are required. |
+| `--optimization-mode single` | Keep the search winner. Use `consolidated` for a total EV shortlist with exhaustive search. |
+| `--optimization-simulations 20000` | Set the draw count used to search, from 1,000 to 50,000. |
+| `--candidates 10` | Retain 1–100 distinct slates in consolidated mode, capped by the size of the slate space. |
+| `--validation-simulations 50000` | Use 1,000–100,000 independent validation draws in consolidated mode. |
+| `--simulations 100000`, `--seed 9345` | Set the independent evaluation draw count and base seed. At least 1,000 evaluation draws are required. |
 | `--inbox PATH` | Read browser saves from this folder. The default is `inbox` beside the database. |
 | `--report-dir PATH` | Write the timestamped Markdown report here. The default is `reports/`. |
 | `--odds-max-age-minutes 60` | Refresh odds if editable games lack quotes inside this window. Allowed values are 1–1,080 minutes. |
@@ -33,20 +36,23 @@ Automatic detection first looks for a single schedule period whose first lock ha
 
 ## Search and evaluation
 
-Both `update` and `decide` accept the search and simulation options. For example:
+The same settings work on `run`, `update` and `decide`. Profile preferences apply to `run`. These standalone examples use command defaults for omitted options.
 
 ```sh
 python -m pickem update --week 12 --search exhaustive
 python -m pickem update --week 12 --search coordinate
 python -m pickem update --week 12 --search exhaustive --optimization-simulations 20000
 python -m pickem update --week 12 --simulations 50000
+python -m pickem decide --week 12 --objective total --optimization-mode consolidated
 ```
 
-Automatic mode enumerates the full slate space for up to 16 editable games when combinations multiplied by optimization draws stays at or below 786,432,000. Explicit exhaustive mode raises that work limit to 1,310,720,000 while keeping the 16-game limit. These budgets correspond to roughly 7 and 11 seconds of exact scoring at 16 games in the sample benchmark. Actual times vary. Coordinate mode starts from the deterministic benchmarks and tries one switch at a time. The accuracy objective solves directly from the cover probabilities with zero optimization draws.
+Automatic search enumerates up to 16 editable games with at most 1,310,720,000 slate-draw pairs, the existing explicit exhaustive ceiling. At 16 games, 20,000 draws fit exactly. Above either limit, single mode with auto reports the reason and uses coordinate search. Explicit exhaustive and consolidated requests fail when enumeration is infeasible. Coordinate search tries one switch at a time from deterministic benchmarks. Accuracy uses marginal cover probabilities with zero optimization draws.
 
 The report records how many slates were evaluated, the size of the full space, and the time spent generating optimization draws and searching. Training and evaluation use separate seeded samples. A benchmark or individual switch can lead in evaluation because the samples differ. Read the sign, size, and paired interval before acting on a warning. Intervals are unadjusted per comparison and quantify Monte Carlo error conditional on the model. The evaluated slate remains the one selected before evaluation.
 
-### Synthetic benchmark
+### Historical synthetic benchmarks
+
+These measurements predate v0.9.0. See the [current 48-entry measurements](docs/optimizer-refinement.md) for the three production configurations.
 
 ```sh
 python -m benchmarks.search search --legacy-exhaustive
@@ -74,7 +80,7 @@ For the sample-size experiment, each fixture used three training seeds at each s
 | Middle, 13 games | 3,125.69 / 3,122.16 / 3,129.07 | 1 / 3 / 2 | 0.86 / 1.69 / 2.82 |
 | Late, 16 games | 4,276.27 / 4,276.27 / 4,276.27 | 1 / 1 / 1 | 3.89 / 7.17 / 11.74 |
 
-Training EV and paired errors for each seed are in the CSV output. The largest within-setting distance was two picks. In one middle-season comparison against Highest Cover, paired standard error fell from 21.58 to 15.53 to 9.08 payout units as the evaluation prefix increased from 6,000 to 12,000 to 36,000 draws. Peak process RSS for the sample experiment was 309 MiB. The experiments show the precision benefit of increasing evaluation draws and a mixed holdout result from increasing training draws. They support retaining 6,000 and 12,000 as independent defaults.
+Training EV and paired errors for each seed are in the CSV output. The largest within-setting distance was two picks. In one middle-season comparison against Highest Cover, paired standard error fell from 21.58 to 15.53 to 9.08 payout units as the evaluation prefix increased from 6,000 to 12,000 to 36,000 draws. Peak process RSS for the sample experiment was 309 MiB. These experiments informed the earlier 6,000 and 12,000 defaults. A2 used repeated searches and common independent evaluation to assess the economic impact of increasing the search budget.
 
 ## Freshness and credits
 
@@ -120,7 +126,7 @@ python -m pickem strategy settle --through 12
 
 The first update needs fresh Group Picks, Spread Only, and Weekly Performance for the starting slate, plus a stored and reconciled final Group Picks capture for the preceding period when starting after week 1. Save and ingest the preceding period's final Group Picks if needed. Enrollment stays staged until these checks pass before the first lock. If that boundary is missed, enroll for a later period. Older runs and retrospective evaluations are excluded from the cohort.
 
-Enrollment pins the league configuration, objective, optimizer settings, seed, and strategy code digest. Optional enrollment flags are `--objective`, `--search`, `--seed`, and `--optimization-simulations`. Later update flags control the ordinary recommendation. The original cohort can still run under the archived implementation shipped with v0.5.0. A recorded cohort can be settled under its original league configuration. New or revised policies require separate enrollment. One Random trajectory uses the seed, version, and game identity.
+Enrollment pins the league configuration, objective, optimizer settings, seed, and strategy code digest. Optional enrollment flags are `--objective`, `--search`, `--seed`, and `--optimization-simulations`. The standalone enrollment default remains 6,000 draws. New-profile `setup --track-from` explicitly supplies that profile's optimization budget at enrollment. Later update flags control the ordinary recommendation. Archived cohorts use their original implementation, including the verified v0.8.0 archive. A recorded cohort can be settled under its original league configuration. New or revised policies require separate enrollment. One Random trajectory uses the seed, version, and game identity.
 
 A decision is eligible only after the ledger records it durably and before the game's validated lock. Prospective tracking requires the selected Yahoo Spread Only and nflverse schedule captures to agree on kickoff. Missing or conflicting timing evidence keeps the selection provisional and blocks new picks for that game. Once reconciled, an earlier lock can invalidate a frozen pick for scoring, while a later kickoff does not reopen a lock already reconciled and recorded. The original decision stays in the ledger. The source cutoff excludes captures imported afterward. The optimizer uses the same eligibility rule as settlement and reporting when it uses frozen picks for locked games. An unconfirmed batch left after interruption cannot count, and an update can retry while affected games remain open.
 

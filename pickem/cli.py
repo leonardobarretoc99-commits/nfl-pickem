@@ -21,6 +21,19 @@ def add_import_flags(cmd):
     cmd.add_argument("--no-archive", action="store_true", help="Store parsed rows and hash only")
 
 
+def add_optimization_flags(command, *, inherit=False):
+    from .decision import OPTIMIZATION_DEFAULTS
+
+    choices = {"search": ("auto", "exhaustive", "coordinate"),
+               "optimization_mode": ("single", "consolidated")}
+    for key, value in OPTIMIZATION_DEFAULTS.items():
+        flag = "--" + key.replace("_", "-")
+        options = {"choices": choices[key]} if key in choices else {"type": int}
+        command.add_argument(flag, default=None if inherit else value, **options,
+                             help=f"Profile override (new profile default: {value})" if inherit
+                             else f"Default: {value}")
+
+
 def cli_parser():
     root = ArgumentParser(prog="pickem", description="Local Yahoo spread-pool decision support")
     root.add_argument("--version", action="version", version=f"pickem {__version__}")
@@ -64,12 +77,8 @@ def cli_parser():
         command.add_argument("--opponent-model", choices=opponent_models, default="legacy")
         command.add_argument("--week", type=int)
         command.add_argument("--objective", choices=OBJECTIVES, default="total")
-        command.add_argument("--simulations", type=int, default=12000)
+        add_optimization_flags(command)
         command.add_argument("--seed", type=int, default=9345)
-        command.add_argument("--search", choices=("auto", "exhaustive", "coordinate"), default="auto",
-                             help="Slate search policy (default: auto)")
-        command.add_argument("--optimization-simulations", type=int,
-                             help="Training draws for slate search (default: 6000)")
     update.add_argument("--relevance-threshold", type=relevance_threshold, default=0.05)
     update.add_argument("--inbox", type=Path, help="Browser-save folder (default: inbox beside the database)")
     update.add_argument("--report-dir", type=Path, default=Path("reports"))
@@ -338,6 +347,8 @@ def dispatch(store, args):
         overall, games = decide(store, week, args.objective, args.simulations, args.seed, preview=args.preview,
                                 as_of=args.as_of, search=args.search,
                                 optimization_simulations=args.optimization_simulations,
+                                optimization_mode=args.optimization_mode, candidates=args.candidates,
+                                validation_simulations=args.validation_simulations,
                                 opponent_model=args.opponent_model)
         if not args.preview and not args.as_of and any(utc(g["closes"]) <= utc() for g in games.values()):
             raise DataError("A game locked during evaluation. Refresh Group Picks and rerun the current slate.")
