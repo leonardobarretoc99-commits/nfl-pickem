@@ -220,6 +220,69 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(self.cli("report", "--preview")[0], 0)
         self.assertEqual(len(self.calls), 2)
 
+    def test_consolidated_preferences_replay_and_offline_exports(self):
+        profile = self.before_first()
+        settings = profile.folder / "preferences.json"
+        original = dict(profile.settings, recipients=["operator@example.org"], alerts=["weekly"])
+        settings.write_text(json.dumps(original))
+        with patch("builtins.input", side_effect=AssertionError):
+            code, out = self.cli("setup", "--preferences", "--optimization-mode", "consolidated",
+                                 "--optimization-simulations", "1100", "--validation-simulations", "1200",
+                                 "--simulations", "1400")
+        self.assertEqual(code, 0, out)
+        stored = json.loads(settings.read_text())
+        self.assertEqual(stored["recipients"], original["recipients"])
+        self.assertEqual(stored["alerts"], original["alerts"])
+        for flags in ((), ("--candidates", "3"), ("--validation-simulations", "1500"),
+                      ("--optimization-mode", "single")):
+            code, out = self.cli("run", "--dry-run", *flags)
+            self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(settings.read_text()), stored)
+        with journal(profile.folder, profile.identity) as db:
+            revisions = [json.loads(row[0]) for row in db.execute("SELECT data FROM reports ORDER BY id")]
+        self.assertEqual(len({row["series"] for row in revisions}), 4)
+        self.assertEqual(len({row["run_id"] for row in revisions}), 4)
+        first = revisions[0]
+        self.assertEqual(first["assumptions"]["optimization_mode"], "consolidated")
+        self.assertEqual(first["optimization"]["retained"], 8)
+        self.assertEqual(first["optimization"]["validation_draws"], 1200)
+        self.assertEqual(revisions[1]["optimization"]["retained"], 3)
+        self.assertEqual(revisions[2]["optimization"]["validation_draws"], 1500)
+        self.assertEqual(revisions[3]["optimization"]["validation_draws"], 0)
+        self.assertEqual(self.cli("run", "--dry-run", "--objective", "weekly")[0], 1)
+        with patch("pickem.decision.simulate", side_effect=AssertionError), \
+                patch("pickem.analytics.simulate", side_effect=AssertionError):
+            code, output = self.cli("report", "--revision", "1", "--markdown")
+            self.assertEqual(code, 0, output)
+            self.assertIn("Validation winner", output)
+            self.assertIn("Sampled EV", output)
+            self.assertIn("Paired benchmark diagnostics", output)
+            self.assertIn("Game decisions", output)
+            self.assertEqual(self.cli("report", "--revision", "1")[0], 0)
+        root = profile.reports / "1"
+        self.assertEqual((root / "analysis.md").read_text(), output)
+        self.assertIn("Optimization diagnostics", (root / "decision.md").read_text())
+        page = html.fromstring((root / "index.html").read_bytes())
+        self.assertIn("Validation EV", page.text_content())
+        self.assertIn("Independent final evaluation", page.text_content())
+        self.assertEqual(self.cli("target", "--revision", "1", "--opponent-id", "2")[0], 0)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_v08_target_uses_archived_search_and_implicit_budget(self):
+        from pickem.policy_archive import V08
+
+        profile = self.before_first()
+        self.assertEqual(self.cli("run", "--dry-run", "--simulations", "1200")[0], 0)
+        with journal(profile.folder, profile.identity) as db, db:
+            db.execute("UPDATE reports SET data=json_set(data, '$.assumptions.engine', ?, "
+                       "'$.assumptions.optimization_draws', NULL)", (V08,))
+        old = archived_policy(V08)
+        with patch.object(old, "optimize", wraps=old.optimize) as search:
+            code, report = self.cli("target", "--opponent-id", "2", "--markdown")
+        self.assertEqual(code, 0, report)
+        self.assertIn("6,000 optimization draws", report)
+        self.assertEqual(search.call_count, 3)
+
     def test_target_replay_is_isolated_and_repeatable(self):
         p = self.before_first()
         code, out = self.cli("run", "--dry-run", "--objective", "weekly-prize")

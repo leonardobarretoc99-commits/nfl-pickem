@@ -16,6 +16,7 @@ from lxml import html, etree
 from . import opponent_ledger, yahoo
 from .cli import file_signature, html_files
 from .domain import DataError, League, load_league, stamp, utc
+from .decision import OPTIMIZATION_DEFAULTS, validate_optimization
 from .journal import digest, encode, journal
 from .store import Store
 from .update import atomic_write, update_lock
@@ -35,16 +36,20 @@ DEFAULTS = dict(
     relevance=0.05,
     model="legacy",
     odds_age=60,
-    simulations=12000,
-    optimization_simulations=6000,
+    **OPTIMIZATION_DEFAULTS,
     recipients=[],
     alerts=[],
 )
 
 
 def validate(settings):
+    # Older profiles stored both budgets. Inherit only fields introduced in v0.9.
+    new_keys = {"search", "optimization_mode", "candidates", "validation_simulations"}
+    settings = {**{k: DEFAULTS[k] for k in new_keys}, **settings}
     if set(settings) != set(DEFAULTS):
         raise DataError("Invalid preferences. Repeat setup with --preferences.")
+    validate_optimization(settings["optimization_mode"], settings["search"], settings["candidates"],
+                          settings["validation_simulations"])
     for name in (
         "reminder",
         "preview",
@@ -341,6 +346,10 @@ def setup(args):
     folder.chmod(0o700)
     if args.preferences:
         current = load_profile(args.profile)
+        if overrides and set(overrides) <= OPTIMIZATION_DEFAULTS.keys():
+            settings = validate({**current.settings, **overrides})
+            atomic_write(folder / "preferences.json", encode(settings), replace=True)
+            return
         defaults = {
             key: value
             for key, value in current.settings.items()

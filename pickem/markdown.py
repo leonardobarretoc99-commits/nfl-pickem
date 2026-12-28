@@ -77,6 +77,9 @@ def saved_summary(data, name):
     """Use only revision fields when the detailed export is unavailable."""
     lines = ["", "## Partial summary from saved dashboard data", ""]
     if name == "decision" and data["run_id"]:
+        if data.get("optimization"):
+            from .reports import optimization_report
+            lines.append(optimization_report(data["optimization"], data["assumptions"]["objective"]))
         table(lines, ("Favorite", "Underdog", "Yahoo spread", "Recommended", "Lock"), [
             (g["favorite"], g["dog"], g["spread"], g["chosen"], g["lock"])
             for g in data["games"] if g["chosen"]

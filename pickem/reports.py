@@ -19,6 +19,11 @@ def local(timestamp):
 
 def decision_warnings(overall, games):
     units = overall.get("diagnostic_units", "picks" if overall["objective"] == "accuracy" else "payout units")
+    optimization = overall.get("optimization")
+    if optimization and optimization["comparison"]["difference"] < 0:
+        lead = -optimization["comparison"]["difference"]
+        yield (f"The original optimization winner leads by {lead:,.4f} {units} in final evaluation. "
+               "The recommendation follows independent validation.")
     for name, metrics in overall["baselines"].items():
         comparison = metrics.get("difference", {})
         if comparison.get("benchmark_ahead"):
@@ -32,6 +37,58 @@ def decision_warnings(overall, games):
                    f"estimate by {-row['delta']['difference']:,.4f} {units}.")
 
 
+def optimization_report(details, objective, *, html=False):
+    """Use the same saved estimates for the decision export and League outlook."""
+    from .target_report import Report
+
+    d = details
+    doc = Report(html)
+    doc.title("Optimization diagnostics")
+    doc.note(f"Requested {d['requested_mode']} · {d['requested_search']} search. "
+             f"Effective {d['effective_mode']} · {d['effective_search']} search. "
+             f"Evaluated {d['evaluated']:,} of {d['possible']:,} possible slates. "
+             f"Retained {d['retained']:,} distinct candidates.")
+    if d["fallback"]:
+        doc.note(f"Automatic search used coordinate because {d['fallback']}.")
+    doc.table(("Stage", "Draws", "Seed", "Seconds"), [
+        (label, f"{d[key + '_draws']:,}", d[key + "_seed"] if d[key + "_seed"] is not None else "—",
+         f"{d[key + '_seconds']:.3f}")
+        for label, key in (("Optimization", "optimization"), ("Validation", "validation"),
+                           ("Independent final evaluation", "evaluation"))
+    ])
+    rows = d["candidates"]
+    original = rows[0]
+    chosen = rows[d["selected_rank"] - 1]
+    consolidated = d["effective_mode"] == "consolidated"
+    label = "Original optimization winner" if d["optimization_draws"] else "Direct marginal solution"
+    doc.note(f"{label} · {' '.join(original['slate'])}. Independent {objective} estimate {original['final']:,.4f}.")
+    if consolidated:
+        doc.note(f"Validation winner · original rank {chosen['rank']} · {' '.join(chosen['slate'])}. "
+                 f"Independent total EV {chosen['final']:,.4f}.")
+        switches = ", ".join(f"{r['original']} → {r['selected']}" for r in d["changes"])
+        doc.note("Changed games · " + (switches or "None"))
+        pair = d["comparison"]
+        lo, hi = pair["mc_95"]
+        doc.note(f"Final EV difference, validation winner minus original · {pair['difference']:+,.4f} "
+                 f"· paired 95% Monte Carlo interval [{lo:+,.4f}, {hi:+,.4f}].")
+        if pair["difference"] < 0:
+            doc.note("The original winner scored higher in final evaluation. The validation choice stands.")
+        doc.table(("Rank", "Slate", "Sampled EV", "Validation EV", "Final EV", "Decision"), [
+            (r["rank"], " ".join(r["slate"]), f"{r['optimization']:,.4f}", f"{r['validation']:,.4f}",
+             f"{r['final']:,.4f}", "Selected" if r["selected"] else "—") for r in rows
+        ])
+        doc.note("Optimization ranks the shortlist. Validation selects the slate. Final evaluation is for reporting.")
+    elif original["optimization"] is not None:
+        factor = 100 if objective.endswith(("-prize", "-first")) else 1
+        doc.note(f"Sampled objective {factor * original['optimization']:,.4f}. "
+                 "The optimization winner went directly to independent evaluation.")
+    if objective.endswith(("-prize", "-first")):
+        doc.note("Objective values are in percentage points.")
+    doc.note("Monte Carlo intervals measure simulation uncertainty conditional on the NFL and opponent forecasts. "
+             "Forecast uncertainty lies outside these intervals.")
+    return doc.render()
+
+
 def decision_markdown(overall, games):
     o = overall
     m = o["selected_metrics"]
@@ -40,7 +97,9 @@ def decision_markdown(overall, games):
                "indicative, untimed nflverse prices.**" if o["preview"] else
                "Projections reflect the captured league state and available pregame markets.")
     search_detail = f"{o['search']} over {o['candidate_count']:,} candidates"
-    if "possible_combinations" in o:
+    if o.get("optimization"):
+        search_detail = f"{o['optimization']['effective_mode']} · {o['search']}"
+    elif "possible_combinations" in o:
         search_detail = (f"{o['search']} · {o['candidate_count']:,} of {o['possible_combinations']:,} slates evaluated "
                          f"· {o['search_simulations']:,} optimization simulations "
                          f"· {o['optimization_seconds']:.2f}s optimization")
@@ -60,6 +119,10 @@ def decision_markdown(overall, games):
     warnings = list(decision_warnings(o, games))
     if warnings:
         lines.extend(["**Independent evaluation warnings**", "", *(f"- {warning}" for warning in warnings), ""])
+    if o.get("optimization"):
+        lines.extend([optimization_report(o["optimization"], o["objective"]).rstrip(), ""])
+    if o.get("optimization"):
+        lines.extend(["## Projected outcomes", ""])
     lines.extend([
              "| Plan | Weekly 1st | Weekly 2nd | Season 1st | Season 2nd | Weekly EV | Season EV | Later weekly EV | Total EV |",
              "|---|---:|---:|---:|---:|---:|---:|---:|---:|"])

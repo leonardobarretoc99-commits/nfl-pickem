@@ -204,6 +204,9 @@ def overview(d):
                 + "</details>"
             )
         out += "</section>"
+    if d.get("optimization"):
+        from .reports import optimization_report
+        out += "<section>" + optimization_report(d["optimization"], d["assumptions"]["objective"], html=True) + "</section>"
     out += "<section><h2>Slate at cutoff</h2><p>Historical snapshot. Check the deadline and current Yahoo status before acting.</p>"
     out += table(
         ["Favorite · dog", "Lock UTC", "State", "Model at cutoff", "Saved", "ATS result"],

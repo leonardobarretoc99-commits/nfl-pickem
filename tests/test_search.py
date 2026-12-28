@@ -56,12 +56,13 @@ class SearchTests(unittest.TestCase):
 
     def test_method_and_work_limits(self):
         self.assertEqual(resolve_search(16, 6000, "auto"), "exhaustive")
-        self.assertEqual(resolve_search(16, 12_001, "auto"), "coordinate")
+        self.assertEqual(resolve_search(16, 20_000, "auto"), "exhaustive")
+        self.assertEqual(resolve_search(16, 20_001, "auto"), "coordinate")
         self.assertEqual(resolve_search(16, 20_000, "exhaustive"), "exhaustive")
         self.assertEqual(resolve_search(17, 1000, "auto"), "coordinate")
         self.assertEqual(resolve_search(10, 1000, "coordinate"), "coordinate")
         self.assertEqual(search_simulations(13, "weekly", "auto", 20000), 20000)
-        self.assertEqual(search_simulations(13, "total", "auto", None), 6000)
+        self.assertEqual(search_simulations(13, "total", "auto", None), 20_000)
         self.assertEqual(search_simulations(13, "accuracy", "exhaustive", None), 0)
         with self.assertRaisesRegex(DataError, "slate-simulation pairs"):
             resolve_search(16, 20_001, "exhaustive")

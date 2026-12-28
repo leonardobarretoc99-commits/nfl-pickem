@@ -32,7 +32,8 @@ def compare(store, view, pending, edit, prices, field, forecast, *, objective="t
     league = store.league
     own = league.my_pick_set
     future = list(future_periods(store, view))
-    count = search_simulations(len(edit), objective, search, optimization_simulations)
+    count = search_simulations(len(edit), objective, search,
+                               6000 if optimization_simulations is None else optimization_simulations)
     legacy = forecast.selections(LEGACY, field)
     challenger = forecast.selections(CHALLENGER, field)
     shifted = aggregate_shift(field, legacy, challenger, own)

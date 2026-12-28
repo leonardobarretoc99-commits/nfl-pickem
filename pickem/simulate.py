@@ -9,8 +9,8 @@ from .opponents import logit, sigmoid
 PROBABILITIES = ("weekly-first", "season-first", "weekly-prize", "season-prize")
 OBJECTIVES = ("accuracy", "weekly", "season", "total", *PROBABILITIES)
 EXHAUSTIVE_MAX_GAMES = 16
-AUTO_EXHAUSTIVE_WORK_LIMIT = (1 << EXHAUSTIVE_MAX_GAMES) * 12_000
 EXHAUSTIVE_WORK_LIMIT = (1 << EXHAUSTIVE_MAX_GAMES) * 20_000
+AUTO_EXHAUSTIVE_WORK_LIMIT = EXHAUSTIVE_WORK_LIMIT
 
 
 @dataclass
@@ -248,26 +248,46 @@ BYTE_POPCOUNT = np.array([i.bit_count() for i in range(256)], dtype=np.uint8)
 
 def packed_exhaustive(scenarios, objective):
     """Score up to 16 editable games in bounded batches with a uint16 mask per draw."""
+    scores = exhaustive_scores(scenarios, objective)
+    return int(scores.argmax()), "exhaustive", len(scores)
+
+
+def exhaustive_scores(scenarios, objective):
+    """Keep one mean per mask, never a full mask-by-draw matrix."""
     outcomes = scenarios.outcomes
     width = outcomes.shape[1]
-    if width > EXHAUSTIVE_MAX_GAMES:
-        raise ValueError("Packed exhaustive search supports up to 16 editable games")
+    resolve_search(width, len(outcomes), "exhaustive")
     bits = np.left_shift(np.uint16(1), np.arange(width, dtype=np.uint16))
     dogs = (outcomes == 1) @ bits
     decided = (outcomes != 2) @ bits
     row = np.arange(len(outcomes))
     table = scenarios.objective_table(objective)
     combinations = 1 << width
-    best_mask, best_value = 0, -np.inf
+    scores = np.empty(combinations)
     for start in range(0, combinations, 64):
         masks = np.arange(start, min(start + 64, combinations), dtype=np.uint16)
         matches = ~(masks[:, None] ^ dogs) & decided
         hits = BYTE_POPCOUNT[matches & 255] + BYTE_POPCOUNT[matches >> 8]
-        values = table[row, hits].mean(axis=1)
-        best = int(values.argmax())
-        if values[best] > best_value:
-            best_mask, best_value = start + best, values[best]
-    return best_mask, "exhaustive", combinations
+        scores[start:start + len(masks)] = table[row, hits].mean(axis=1)
+    return scores
+
+
+def shortlist(scenarios, objective, count):
+    if count < 1:
+        raise DataError("Retain at least one candidate")
+    scores = exhaustive_scores(scenarios, objective)
+    # Stable ordering preserves the first (lowest) mask on a tie.
+    order = np.argsort(-scores, kind="stable")[:count]
+    return [(int(mask), float(scores[mask])) for mask in order], len(scores)
+
+
+def exhaustive_limit_reason(width, simulations, limit=EXHAUSTIVE_WORK_LIMIT):
+    if width > EXHAUSTIVE_MAX_GAMES:
+        return f"{width} editable games exceed the {EXHAUSTIVE_MAX_GAMES}-game limit"
+    work = (1 << width) * simulations
+    if work > limit:
+        return f"{work:,} slate-simulation pairs exceed the {limit:,} limit"
+    return None
 
 
 def resolve_search(width, simulations, requested):
@@ -276,12 +296,11 @@ def resolve_search(width, simulations, requested):
     if requested not in ("auto", "exhaustive"):
         raise DataError(f"Unknown search method {requested!r}")
     work_limit = AUTO_EXHAUSTIVE_WORK_LIMIT if requested == "auto" else EXHAUSTIVE_WORK_LIMIT
-    feasible = width <= EXHAUSTIVE_MAX_GAMES and (1 << width) * simulations <= work_limit
-    if requested == "exhaustive" and not feasible:
-        raise DataError(f"Exhaustive search exceeds its limit of {EXHAUSTIVE_MAX_GAMES} games and "
-                        f"{EXHAUSTIVE_WORK_LIMIT:,} slate-simulation pairs. "
-                        "Use --search coordinate or reduce --optimization-simulations.")
-    return "exhaustive" if feasible else "coordinate"
+    reason = exhaustive_limit_reason(width, simulations, work_limit)
+    if requested == "exhaustive" and reason:
+        raise DataError(f"Exhaustive search unavailable because {reason}. "
+                        "Reduce --optimization-simulations or use single mode with --search coordinate.")
+    return "coordinate" if reason else "exhaustive"
 
 
 def optimize(scenarios, objective, starting, *, search="auto"):

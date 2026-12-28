@@ -10,7 +10,8 @@ from .domain import DataError
 from .journal import digest, encode
 from .opponent_forecast import MODEL_IDS
 from .opponents import Field
-from .simulate import optimize, paired, simulate
+from .policy_archive import V08, archived_policy
+from .simulate import exhaustive_limit_reason, optimize, paired, simulate
 from .state import Match
 from .strategy import implementation_version
 from .update import atomic_write, code_version
@@ -46,12 +47,20 @@ def resolve(people, own, name, pid):
     return matches[0]
 
 
+def target_engine(data):
+    version = data["assumptions"]["engine"]
+    if version == implementation_version():
+        return None
+    if version == V08:
+        return archived_policy(version)
+    raise DataError("Simulator version differs from this revision. Use the matching release.")
+
+
 def restore(league, data, model):
     frozen = data.get("replay")
     if not frozen:
         raise DataError("Revision lacks frozen target inputs or eligible prices. Cannot reproduce this analysis.")
-    if data["assumptions"]["engine"] != implementation_version():
-        raise DataError("Simulator version differs from this revision. Use the matching release.")
+    target_engine(data)
     if encode(data["league"]) != encode(asdict(league)):
         raise DataError("Revision belongs to different rules or league")
     people = {pid: dict(name=name, points=pts) for pid, name, pts, _ in frozen["people"]}
@@ -145,7 +154,7 @@ def matchup_rows(sc, capture, pending, edit, field, selections, own, target, mas
     return rows
 
 
-def analyze(league, data, inputs, options):
+def analyze(league, data, inputs, options, *, engine=None):
     view, field, pending, edit, selections = inputs
     own, target = league.my_pick_set, options["id"]
     scope, objective = options["scope"], options["objective"]
@@ -154,15 +163,22 @@ def analyze(league, data, inputs, options):
     width = len(edit)
     common = (league, view, pending, model, field, data["future"])
     extra = dict(selections=selections, target=target, scope=scope)
-    train = simulate(*common, options["training"], options["seed"], **extra)
+    sample = engine.simulate if engine else simulate
+    search_slate = engine.optimize if engine else optimize
+    train = sample(*common, options["training"], options["seed"], **extra)
     searches = {}
     for key in (objective, "total", scope + "-first"):
-        mask, method, count = optimize(train, key, list(starts.values()), search=options["search"])
+        mask, method, count = search_slate(train, key, list(starts.values()), search=options["search"])
         searches[key] = dict(mask=mask, method=method, count=count)
+    fallback = None
+    if options["search"] == "auto" and searches[objective]["method"] != "exhaustive":
+        limit = (1 << 16) * 12_000 if engine else None
+        fallback = (exhaustive_limit_reason(width, options["training"], limit) if limit is not None
+                    else exhaustive_limit_reason(width, options["training"]))
     del train
     chosen = searches[objective]["mask"]
     capture = {}
-    sc = simulate(*common, options["draws"], options["seed"] + 1, capture=capture, **extra)
+    sc = sample(*common, options["draws"], options["seed"] + 1, capture=capture, **extra)
     ref = sc.values(sc.hits(chosen), objective)
     labels = {}
 
@@ -184,6 +200,7 @@ def analyze(league, data, inputs, options):
         slate = [g.underdog if mask & (1 << i) else g.favorite for i, g in enumerate(edit)]
         rows.append(dict(names=names, slate=slate, **compare(sc, mask, objective, scope, ref)))
     return dict(options=options, name=view.people[target]["name"], possible=1 << width, searches=searches,
+                fallback=fallback,
                 bounds=bounds(view, pending, data["future"], own, target, scope), rows=rows,
                 games=matchup_rows(sc, capture, pending, edit, field, selections, own, target,
                                    chosen, scope, objective))
@@ -211,17 +228,20 @@ def execute(profile, db, args):
     if draws < 1000 or seed < 0:
         raise DataError("Use at least 1,000 evaluation draws and a nonnegative seed")
     requested = args.optimization_simulations
-    training = search_simulations(len(edit), args.objective, args.search,
-                                  assumptions["optimization_draws"] if requested is None else requested)
+    engine = target_engine(data)
+    training_size = engine.search_simulations if engine else search_simulations
+    training = training_size(len(edit), args.objective, args.search,
+                             assumptions["optimization_draws"] if requested is None else requested)
     options = dict(profile=args.profile, id=pid, scope=args.scope, objective=args.objective, model=model,
                    search=args.search, training=training, draws=draws, seed=seed, code=code_version())
-    key = digest([options, profile.identity, data["revision"], data["cutoff"], data["sources"], data["odds"]])
+    key = digest([options, profile.identity, data["revision"], data["cutoff"], data["sources"], data["odds"],
+                  assumptions])
     folder = profile.reports / str(data["revision"]) / "targets" / key
     path = folder / "result.json"
     if path.exists():
         result = json.loads(path.read_text(encoding="utf-8"))
     else:
-        result = analyze(profile.league, data, inputs, options)
+        result = analyze(profile.league, data, inputs, options, engine=engine)
         result["source"] = {k: data[k] for k in ("week", "revision", "cutoff", "run_id", "sources", "odds",
                                                "history_sources", "assumptions", "league")}
         atomic_write(path, encode(result), replace=True)
