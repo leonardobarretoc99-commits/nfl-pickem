@@ -203,6 +203,62 @@ class ProfileTests(unittest.TestCase):
         with sqlite3.connect(self.database) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM snapshots").fetchone()[0], 3)
 
+    def test_tiebreakers_combined_capture_reuse_and_offline(self):
+        p = self.before_first()
+        path = p.folder / "tiebreakers.json"
+        specs = [dict(home="KC", away="BAL", lock=stamp(self.clock+timedelta(minutes=9))),
+                 dict(home="BUF", away="NYJ", lock=stamp(fixture.BUF_KICKOFF))]
+        path.write_text(json.dumps(dict(season=2024, weeks={"1":specs})))
+
+        def feed(url, provider, query=None):
+            if query is None:
+                return self.mock_provider(url,provider)
+            self.assertEqual(query["markets"], "spreads,totals")
+            raw, at, quota = self.mock_provider(url,provider,dict(query,markets="spreads"))
+            events = json.loads(raw)
+            for event in events:
+                event["bookmakers"][0]["markets"].append(dict(
+                    key="totals",last_update=stamp(at),outcomes=[
+                        dict(name=side,point=43,price=2) for side in ("Over","Under")]))
+            return json.dumps(events).encode(),at,quota
+
+        # Allow both over and under within each cover stratum.
+        lines = self.feed.decode().splitlines()
+        for i in range(1,127):
+            fields = lines[i].split(",")
+            away = 16 + i//9
+            home = away + i%9
+            fields[8:12] = map(str, (away,home,home-away,home+away))
+            lines[i] = ",".join(fields)
+        self.feed = ("\n".join(lines)+"\n").encode()
+        with patch("pickem.providers.read_url",side_effect=feed):
+            for _ in range(2):
+                code,out = self.cli("run","--dry-run")
+                self.assertEqual(code,0,out)
+        with journal(p.folder,p.identity) as db:
+            saved, = db.execute("SELECT data FROM reports").fetchall()
+            data = json.loads(saved[0])
+        t = data["tiebreakers"]
+        self.assertIn("highest", t["teams"])
+        self.assertEqual(len(t["teams"]["lowest"]), 6)
+        self.assertEqual([g.get("use") for g in t["games"]],["B3","B3"])
+        self.assertNotEqual(t["games"][0]["lock"],t["games"][1]["lock"])
+        self.assertIn('type="radio"',(p.reports/"latest"/"index.html").read_text())
+        with patch("pickem.analytics.simulate",side_effect=AssertionError):
+            code,out = self.cli("report","--markdown")
+            self.assertEqual(code,0,out)
+            self.assertIn("Yahoo tiebreakers",out)
+            self.assertIn("B3 Competitive",out)
+            self.assertNotIn("mock-key",out)
+        path.unlink()
+        self.assertEqual(self.cli("run","--dry-run")[0],0)
+        with journal(p.folder,p.identity) as db:
+            new = json.loads(db.execute("SELECT data FROM reports ORDER BY id DESC LIMIT 1").fetchone()[0])
+        self.assertEqual([g["home"] for g in new["tiebreakers"]["games"]], ["PHI","BUF"])
+        self.assertEqual(data["games"],new["games"])
+        self.assertEqual(data["metrics"],new["metrics"])
+        self.assertEqual(len(self.calls),2)
+
     def test_prelock_retries_and_offline_render(self):
         p = self.before_first()
         for i in range(2):

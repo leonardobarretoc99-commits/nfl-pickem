@@ -301,6 +301,8 @@ def job(profile, store, db, event, args):
             return 0
         imported = acquire(profile, store, db, event.week)
         cfg = settings_for(profile, args, event)
+        from . import tie_workflow
+        cfg.tie_config, cfg.team_locks, cfg.tie_warning = tie_workflow.configuration(profile.folder, store.league.season)
         cfg.new_periods = {}
         # A failed run must not make a wrong-week capture look reusable on retry.
         since = last_success(db) or db.execute("SELECT min(started) FROM jobs").fetchone()[0]
@@ -319,6 +321,10 @@ def job(profile, store, db, event, args):
         incomplete = not result.pop("tracking")
         stage = "analysis"
         data = analytics.build(store, cfg, **result)
+        try:
+            data["tiebreakers"] = tie_workflow.build(store, db, data, cfg, result["view"], result["games"])
+        except Exception as exc:
+            data["tiebreakers"] = dict(diagnostic=f"Score analysis unavailable ({type(exc).__name__})")
         data["profile"] = args.profile
         data["markdown"] = reports
         data["tracking_incomplete"] = incomplete

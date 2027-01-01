@@ -111,6 +111,13 @@ def evaluate(league, view, pending, prices, field, records, future, choices, arg
     if edit and choices:
         from .competitive import compare
         args.competition=compare((league,view,pending,prices,field,future),edit,selections,args,mask,scenarios,capture)
+    if hasattr(args, "tie_config"):
+        from .tiebreak import exposure
+        try:
+            args.tie_context = exposure(league, view.week, field.pids.index(league.my_pick_set),
+                                        capture, scenarios.hits(mask), args.objective, args)
+        except Exception as exc:
+            args.tie_warning = f"Competitive conditioning unavailable ({type(exc).__name__})"
     del scenarios,capture
     pilot_capture = {}
     pilot = simulate(

@@ -158,9 +158,31 @@ def sample(league):
     search = simulate(league, view, pending, prices, field, future, 3000, args.seed)
     mask, _, _ = optimize(search, "total", [0])
     choices = {g.key: dict(chosen=g.underdog if mask & (1 << i) else g.favorite) for i, g in enumerate(edit)}
+    args.tie_config = {12: True}
+    args.objective = "total"
     metrics, rivals = analytics.evaluate(
         league, view, pending, prices, field, records, future, choices, args
     )
+    from .tiebreak import forecast
+    training = [(h, a, 3, 45) for h in range(10, 36) for a in range(10, 36)]
+    from .weekly_scores import rank, sample as sample_scores
+    from .tiebreak import distribution
+    team_scores = {"DET": np.full(args.simulations, 28), "CHI": np.full(args.simulations, 17)}
+    score_rng = np.random.default_rng([args.seed, 110])
+    for g in pending:
+        model = distribution(training, g.spread, 45, .5, g.spread, prices[g.key]["probabilities"])
+        pair = sample_scores(model, args.tie_outcomes[g.key], score_rng)
+        team_scores[g.favorite], team_scores[g.underdog] = pair.T
+    weights = args.tie_weights if args.tie_context["ess"] >= 400 else None
+    extremes = dict(draws=args.simulations, **rank(team_scores, weights))
+    examples = []
+    for g in (edit[0], edit[4]):
+        chosen = choices[g.key]["chosen"]
+        scores = forecast(training, g.spread, 45, .5, g.spread, prices[g.key]["probabilities"],
+                          int(chosen == g.underdog), args.tie_context["shares"].get(g.key),
+                          args.tie_context["ess"])
+        examples.append(dict(home=g.favorite, away=g.underdog, lock=g.closes, chosen=chosen,
+                             yahoo=g.spread, quote=dict(total=45, book="Example", snapshot=1), **scores))
     rows = []
     for g in games:
         prefs = field.choices(g.national_fav)
@@ -192,6 +214,7 @@ def sample(league):
         cutoff=stamp(cutoff),
         generated=stamp(),
         competition=args.competition,
+        tiebreakers=dict(games=examples, context=args.tie_context, teams=extremes),
         assumptions=dict(model="legacy", engine="demo-v1", draws=6000, threshold=0.05, objective="total"),
         status="active",
         issues=["Fictional inputs, histories, policy outcomes and monitoring samples"],

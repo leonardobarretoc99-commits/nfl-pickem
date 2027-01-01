@@ -130,6 +130,8 @@ def publish(profile, data, directory):
         reports[name] = body or unavailable(title, reason) + saved_summary(data, name)
     from .competitive import render
     reports["decision"] = reports.get("decision","") + "\n\n" + render(data.get("competition"))
+    from .tie_report import render as scores
+    reports["decision"] += "\n\n" + scores(data.get("tiebreakers"))
     header = [
         f"# Pick’em analysis · week {data['week']} · revision {data['revision']}",
         f"Data cutoff {data['cutoff']} · {data['status']} · Private league report",

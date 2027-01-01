@@ -1,8 +1,10 @@
 # NFL Pick’em optimizer
 
-**v1.0.0** · [Compare prize strategies and explore weekly weights](APPLICATION.md#competitive-position-in-v100) · [Synthetic examples](docs/examples/competitive.md)
+**v1.1.0** · [Yahoo score setup](APPLICATION.md#yahoo-tiebreakers) · [Score methodology](docs/tiebreakers.md) · [Synthetic score report](docs/examples/tiebreakers.md) · [Compare prize strategies and explore weekly weights](APPLICATION.md#competitive-position-in-v100) · [Synthetic examples](docs/examples/competitive.md)
 
 A local decision-support application for Yahoo NFL against-the-spread contests. It turns league observations and market prices into a recommended slate, estimates the chance of a prize and checks its own forecasts against later results.
+
+Weekly score predictions use Yahoo labels or the league’s reverse kickoff order. The dashboard also ranks every team by its chance of scoring the most or fewest points. Run before the first ATS lock and check [optional overrides and deadline guidance](APPLICATION.md#yahoo-tiebreakers).
 
 **Try it offline** with `pickem demo` after installation. Open `reports/demo/coast/index.html` or `reports/demo/summit/index.html`. Each demo includes five standalone HTML views, a structured data file and an email preview. All names, historical paths, strategy results and monitoring samples are fictional. The current slates use the real simulator and optimizer.
 
