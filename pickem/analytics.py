@@ -95,6 +95,7 @@ def evaluate(league, view, pending, prices, field, records, future, choices, arg
     """Replay the independent evaluation stream exactly, including locked game outcomes."""
     edit = [g for g in pending if g.status == "upcoming"]
     mask = as_mask(choices[g.key]["chosen"] == g.underdog for g in edit)
+    capture={}
     scenarios = simulate(
         league,
         view,
@@ -104,10 +105,13 @@ def evaluate(league, view, pending, prices, field, records, future, choices, arg
         future,
         args.simulations,
         args.seed + 1,
-        selections=selections,
+        selections=selections, capture=capture,
     )
     summary = outlook(scenarios, mask)
-    del scenarios
+    if edit and choices:
+        from .competitive import compare
+        args.competition=compare((league,view,pending,prices,field,future),edit,selections,args,mask,scenarios,capture)
+    del scenarios,capture
     pilot_capture = {}
     pilot = simulate(
         league, view, pending, prices, field, future, 6000, args.seed + 200_000, capture=pilot_capture
@@ -307,7 +311,7 @@ def build(store, args, *, view, pending, cutoff, games, run_id, overall, pooled=
     snapshots = [source_ids(w) for w in history]
     series = digest([asdict(league), assumptions])
     return dict(
-        schema=1,
+        schema=1, competition=getattr(args,"competition",None) if games else None,
         replay=replay_inputs(view, pending, prices, field, pooled) if metrics else None,
         league=asdict(league),
         week=week,

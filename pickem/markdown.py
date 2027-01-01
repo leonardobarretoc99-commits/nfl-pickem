@@ -128,6 +128,8 @@ def publish(profile, data, directory):
         if saved is None and name == "decision" and data["run_id"]:
             body = legacy_decision(profile, data)
         reports[name] = body or unavailable(title, reason) + saved_summary(data, name)
+    from .competitive import render
+    reports["decision"] = reports.get("decision","") + "\n\n" + render(data.get("competition"))
     header = [
         f"# Pick’em analysis · week {data['week']} · revision {data['revision']}",
         f"Data cutoff {data['cutoff']} · {data['status']} · Private league report",

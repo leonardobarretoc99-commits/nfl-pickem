@@ -154,7 +154,7 @@ def sample(league):
     view = WeekView(12, {}, None, None, None, people, before, cumulative, games, [], "active")
     pending, edit = games[1:], games[2:]
     future = [(w, 14) for w in range(13, 19)] + [(19, 6), (20, 4), (21, 2), (22, 1)]
-    args = SimpleNamespace(simulations=6000, seed=271, relevance_threshold=0.05)
+    args = SimpleNamespace(simulations=6000, seed=271, relevance_threshold=0.05, optimization_simulations=3000)
     search = simulate(league, view, pending, prices, field, future, 3000, args.seed)
     mask, _, _ = optimize(search, "total", [0])
     choices = {g.key: dict(chosen=g.underdog if mask & (1 << i) else g.favorite) for i, g in enumerate(edit)}
@@ -191,6 +191,7 @@ def sample(league):
         week=12,
         cutoff=stamp(cutoff),
         generated=stamp(),
+        competition=args.competition,
         assumptions=dict(model="legacy", engine="demo-v1", draws=6000, threshold=0.05, objective="total"),
         status="active",
         issues=["Fictional inputs, histories, policy outcomes and monitoring samples"],

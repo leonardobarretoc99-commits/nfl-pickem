@@ -76,7 +76,9 @@ def cli_parser():
     for command in (recommend, update):
         command.add_argument("--opponent-model", choices=opponent_models, default="legacy")
         command.add_argument("--week", type=int)
-        command.add_argument("--objective", choices=OBJECTIVES, default="total")
+        goal=command.add_mutually_exclusive_group()
+        goal.add_argument("--objective", choices=OBJECTIVES, default="total")
+        goal.add_argument("--weekly-weight", type=float)
         add_optimization_flags(command)
         command.add_argument("--seed", type=int, default=9345)
     update.add_argument("--relevance-threshold", type=relevance_threshold, default=0.05)
@@ -374,6 +376,12 @@ def main(argv=None):
     args = cli_parser().parse_args(argv)
     store = None
     try:
+        weight=getattr(args,"weekly_weight",None)
+        if weight is not None:
+            if not 0 <= weight <= 1e100:
+                raise DataError("Use a finite weekly weight from zero through 1e100")
+            if args.command != "report":
+                args.objective="total" if weight==1 else f"weighted:{weight}"
         if getattr(args, "opponent_action", None) == "report" and args.report_dir:
             if args.opponent or args.opponent_id or args.csv or args.markdown or args.league_spectrum:
                 raise DataError("Omit --report-dir for profile monitoring")
