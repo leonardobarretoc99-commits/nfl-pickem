@@ -458,6 +458,7 @@ RENDER = dict(
 
 def render(d, page):
     from .competitive import render as comparison
+    from .tie_report import render as scores
     css = Path(__file__).with_name("dashboard.css").read_text()
     nav = "".join(
         f'<a href="{key}.html" {"aria-current=page" if page==key else ""}>{label}</a>'
@@ -480,6 +481,7 @@ def render(d, page):
 <p>Data cutoff {date(d['cutoff'])} &nbsp; · &nbsp; Generated {date(d['generated'])} &nbsp; · &nbsp; {e(a['model'])} / {e(a['engine'][:10])}</p>
 {f'<p class="note">{info}</p>' if info else ''}
 {RENDER[page](d)}
+{scores(d.get("tiebreakers"), True) if page=="index" else ""}
 {comparison(d.get("competition"), True) if page=="index" else ""}
 <footer>Revision {e(d.get('revision'))} · Previous comparable revision {e(d.get('prior'))} · Decision run {e(d['run_id'])} · {a['draws']:,} evaluation draws · {e(a['objective'])} objective · All payout figures are estimates in configured currency.
 <br>Sources {e(d['sources'])} · Model {e(a.get('opponent','')[:12])} · {e(a.get('fallback') or "No model fallback")}</footer>

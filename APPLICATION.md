@@ -257,3 +257,50 @@ Open the printed index path. Expand a weight interval to see the slate, estimate
 ### Acceptance check
 
 Run the synthetic suite and `pickem demo` first. With operator-approved fresh inputs and provider access, use `pickem run --dry-run` before lock. Dry run suppresses mail and can still refresh prices. Verify team order, credited points, prize availability, submission state, cutoff and remaining opportunities. Compare the selected slate to total under ordinary settings. Check that total EV sums the three monetary columns. Regenerate the frontier offline for the same revision and verify unchanged recommendations and provider usage. Confirm the next ordinary run has no temporary weight. Keep Yahoo entry manual.
+
+## Yahoo tiebreakers
+
+Version 1.1.0 adds score predictions to the main dashboard and decision Markdown, including consolidated analysis. The existing demo shows a fictional example. No change to ATS selection, prize splitting, enrollment or email setup is required.
+
+### Ordinary workflow
+
+Run `pickem run` with your usual exports. Check the four entries in Yahoo tiebreakers on the dashboard or in `pickem report --markdown`. No weekly configuration is needed. Check Yahoo for editable questions and submit manually.
+
+The application recognizes numbered Yahoo matchup labels in archived group and distribution HTML. In their absence the operator-confirmed convention chooses the latest validated kickoff first and the preceding kickoff second, including postseason games. A single-game slate has one matchup. Simultaneous kickoffs that make either position ambiguous require an override. The highest and lowest questions can still be calculated independently.
+
+**Local freeze and submission deadline are separate.** Without verified deadline information the tool stops new forecasts at the earliest ATS lock of the period as a conservative local policy. Run before that point. This does not establish when Yahoo closes any field. To use confirmed later team-question availability, specify only the optional `team_locks` section with the earlier of the two confirmed team deadlines. Completed games then contribute their observed scores. Locked pending games require eligible pre-lock prices. If even one team's score is unavailable, neither team recommendation is issued.
+
+### Optional private override
+
+Use `~/.pickem/default/tiebreakers.json` or the corresponding profile under `PICKEM_HOME`. The optional `weeks` section takes precedence over automatic identification. Use explicit time offsets. These dates and matchups are fictional.
+
+```json
+{
+  "season": 2026,
+  "team_locks": {"12": "2026-11-29T18:00:00-06:00"},
+  "weeks": {
+    "12": [
+      {"home":"SEA", "away":"ARI", "lock":"2026-11-29T11:55:00-06:00"},
+      {"home":"GB", "away":"MIN", "lock":"2026-11-30T19:10:00-06:00"}
+    ]
+  }
+}
+```
+
+If Yahoo imposes a common deadline, use it for both. With only game one verified, supply one row. Never enter game two as game one. Check carefully before the first run. The earliest recorded deadline for a matchup remains binding even if a later file extends it. Do not enter a guessed deadline or any credentials. Omit the file for automatic operation.
+
+### Live acceptance
+
+After installing the release, supply fresh Yahoo exports and the usual environment credentials. Confirm clocks, designations, profile and editable games. Dry runs suppress email delivery but still record evidence and may spend credits.
+
+```sh
+conda run -n nfl-pickem python -m pickem --version
+conda run -n nfl-pickem python -m pickem status --profile default
+conda run -n nfl-pickem python -m pickem run --profile default --dry-run
+conda run -n nfl-pickem python -m pickem report --profile default --markdown
+conda run -n nfl-pickem python -m pickem report --profile default
+```
+
+Verify 1.1.0, the UTC locks, home/away orientation and the recommended ATS slate. Compare both score rows and expected errors between formats. Toggle the heatmaps. Reprinting a revision preserves its historical predictions even after lock. Treat these as historical evidence. Only enter still-open predictions on Yahoo, manually. A fresh `pickem run` updates available scores, freezes locked ones and evaluates previous predictions against newly observed final results. The score table reflects the optimizer's slate even if Yahoo has different saved picks. Additional Yahoo questions remain manual.
+
+A due US refresh costs up to two credits with both markets, one more than spreads alone. Missing totals do not force a second request. When upgrading a profile with fresh spread-only data, wait for the next normal refresh. A forced refresh can consume credits. Review any uncertain request receipt before forcing one. Stale prices, unsupported historical lines, missing inputs and low effective samples have different diagnostics. See [score methodology and reproduction](docs/tiebreakers.md).

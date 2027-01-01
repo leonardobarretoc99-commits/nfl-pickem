@@ -270,7 +270,11 @@ def ensure_odds(store, view, pending, edit, args, at, receipt_path):
         require_odds_key()
         request = {"id": uuid4().hex, "started_at": stamp(at), "games": [game.key for game in pending]}
         atomic_write(receipt_path, json.dumps(request), replace=True)
-        sid, rows, problems, _ = fetch_odds(store, schedule_snapshot=view.schedule, request_id=request["id"])
+        fetch = fetch_odds
+        if getattr(args, "profile_run", False) and edit:
+            from .tie_workflow import combined
+            fetch = combined
+        sid, rows, problems, _ = fetch(store, schedule_snapshot=view.schedule, request_id=request["id"])
         # A successful capture can deduplicate against an existing observation.
         atomic_write(receipt_path, json.dumps({**request, "snapshot_id": sid}), replace=True)
         warnings.extend(problems)
