@@ -1,0 +1,11 @@
+name: nfl-pickem
+channels:
+  - defaults
+dependencies:
+  - python=3.12.11
+  - pip
+  - pip:
+      - numpy==2.5.5
+      - lxml==6.2.0
+      - setuptools==84.2.1
+      - wheel==0.48.0

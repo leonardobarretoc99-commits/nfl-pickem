@@ -1,0 +1,105 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A7 · Competitive position</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5ef;color:#172e38;font:16px/1.6 system-ui}
+main{max-width:1200px;margin:auto;padding:1.5rem}h1,h2{font-family:Georgia,serif;line-height:1.1;letter-spacing:-.03em}
+h1{font-size:clamp(2.5rem,5vw,4.4rem);max-width:18ch}h2{margin-top:3rem;font-size:2rem;border-top:1px solid #abc1bb;padding-top:1rem;scroll-margin-top:5rem}
+p{max-width:86ch}nav{position:sticky;top:0;background:#122f3a;color:white;z-index:3;padding:.7rem;display:flex;gap:1rem;align-items:center}
+select,input{font:inherit;border:1px solid #849897;background:white;color:#113d46;border-radius:.35rem;padding:.4rem;max-width:100%}label{display:inline-flex;flex-direction:column;font-size:.9rem;margin:0 .8rem .8rem 0}
+section,details{background:white;padding:1.15rem;border-radius:.7rem;border:1px solid #d4dfdc;margin-bottom:1rem}
+.scroll{max-height:66vh;overflow:auto;margin:1rem 0;border:1px solid #d4dfdc}
+table{border-collapse:separate;border-spacing:0;font:13px/1.55 system-ui;font-variant-numeric:tabular-nums;width:100%;white-space:nowrap;text-align:right;background:#fff}
+td,th{padding:.35rem .55rem;border-bottom:1px solid #e8efeb}th{position:sticky;top:0;background:#183b47;color:white;z-index:2}
+td:first-child,th:first-child{position:sticky;left:0;text-align:left;background:#deebe6;color:#153d40;font-weight:600}th:first-child{z-index:3}
+tr:hover td{outline:1px solid #438f85}summary{cursor:pointer;font-weight:600}
+svg{width:100%;max-height:390px;display:block;background:#f7faf9}svg text{font-size:13px;fill:#193846}
+circle,td[data-r]{cursor:pointer}circle:hover,td[data-r]:hover{outline:2px solid #cf632c}
+output{display:block;background:#e8f5ef;padding:.85rem;border-left:4px solid #037a71;margin:.9rem 0}
+small{display:block;color:#436568}strong{color:#00675c}input[type=range]{width:min(56vw,480px)}
+</style>
+<nav>PRIVATE · A7 <select aria-label="Contents" id="toc"></select></nav>
+<main><!--BOOK--></main>
+<script>
+const D=/*DATA*/;
+const get=id=>document.getElementById(id), C=D.cases, esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const fmt=x=>x==null?'—':Number(x).toFixed(Math.abs(x)<10?3:1);
+document.querySelectorAll('h2').forEach((h,i)=>{h.id='chapter'+i;get('toc').add(new Option(h.textContent,h.id))});
+get('toc').onchange=e=>get(e.target.value).scrollIntoView();
+function select(root,title,items){
+ const label=document.createElement('label'), el=document.createElement('select');
+ label.textContent=title;label.append(el);root.append(label);
+ items.forEach(x=>el.add(new Option(x,x)));return el
+}
+function panel(id,items,metrics=D.metrics){
+ const root=get(id),a=select(root,'Family',items),b=select(root,'Measure',metrics);
+ const view=document.createElement('div'),note=document.createElement('output');root.append(view,note);
+ return [a,b,view,note]
+}
+function record(a,r){
+ const sides=m=>a.teams.map((g,i)=>esc(g[(m>>i)&1])).join(' · ');
+ return '<b>'+r.kind+' '+r.name+' · Week '+a.week+' · '+a.teams.length+' editable / '+a.left+' cumulative</b><br>'+
+ ['total','weekly','season'].map(k=>k+' '+r.picks[k]+' &nbsp; '+sides(r.picks[k])).join('<br>')+
+ '<br>W '+fmt(r.metrics.W)+' · S '+fmt(r.metrics.S)+' · T '+fmt(r.metrics.T)+' · W capture '+r.flags.Wcapture+' · S capture '+r.flags.Scapture
+}
+function plot(view,points,xlabel,ylabel,join,click){
+ const xs=points.map(p=>p.x),ys=points.map(p=>p.y),lo=Math.min(...xs),base=Math.min(...ys),dx=Math.max(...xs)-lo,dy=Math.max(...ys)-base;
+ const x=v=>85+640*(dx?(v-lo)/dx:.5),y=v=>278-232*(dy?(v-base)/dy:.5);
+ let s='<svg viewBox="0 0 820 350" role="img" aria-label="'+esc(ylabel)+'"><text x="15" y="20">'+esc(ylabel)+'</text><text x="400" y="339" text-anchor="middle">'+esc(xlabel)+'</text>';
+ for(let i=0;i<=4;i++){
+  let v=base+dy*i/4;if(!dy&&i)continue;
+  s+='<path stroke="#d2e3df" d="M80 '+y(v)+' H792"/><text x="70" text-anchor="end" y="'+(y(v)+4)+'">'+fmt(v)+'</text>'
+ }
+ if(join)s+='<polyline fill="none" stroke="#86aaa6" stroke-width="2" points="'+points.filter(p=>!p.off).map(p=>x(p.x)+','+y(p.y)).join(' ')+'"/>';
+ points.forEach((p,i)=>{s+='<circle tabindex="0" data-i="'+i+'" cx="'+x(p.x)+'" cy="'+y(p.y)+'" r="'+(p.active?9:6)+'" fill="'+(p.active?'#d3612f':p.off?'#82929d':'#007c74')+'"><title>'+esc(p.label)+' · '+fmt(p.y)+'</title></circle><text x="'+x(p.x)+'" y="'+(p.ax?301+i%2*16:y(p.y)-11)+'" text-anchor="middle">'+esc(p.label)+'</text>'});
+ view.innerHTML=s+'</svg>';view.querySelectorAll('circle').forEach(el=>el.onclick=el.onfocus=()=>click(points[+el.dataset.i]))
+}
+function line(id,items){
+ const [sel,m,v,n]=panel(id,items);
+ function update(){
+ const [name,what]=sel.value.split(' '),a=C[name];let rows=a.rows.filter(r=>what==='S'||what==='W'?r.name.startsWith(what):what==='rank'?r.name.startsWith('rank'):what==='gap'?r.name.startsWith('gap')||r.name==='rank2':['cluster','spread','ties','tight','second','consensus','contrary','mixed'].includes(r.name));
+ const pts=rows.map((r,i)=>({x:what==='rank'?r.rank:what==='profiles'?i:what==='W'?r.w:r.s,y:r.metrics[m.value],label:r.name,r,ax:true})).filter(p=>p.y!=null).sort((a,b)=>a.x-b.x);
+ if(!pts.length){v.textContent='No defined values';n.textContent='';return}
+ const show=p=>n.innerHTML=record(a,p.r);plot(v,pts,what==='profiles'?'Controlled configuration':what==='rank'?'Season rank':'Signed gap',m.value,what!=='profiles',show);show(pts[0])
+ }
+ sel.onchange=m.onchange=update;update()
+}
+line('position',['H18 S','H17 S','H4 S','H17 W','H4 W']);
+line('density',['B18 rank','B18 gap','B18 profiles','B rank','B gap','B profiles']);
+function map(id,items){
+ const matrix=id==='matrix',heat=id==='heat', [sel,m,v,n]=panel(id,items,matrix?['Total regret']:D.metrics);
+ function update(){
+ const a=C[sel.value],rows=a.rows.filter(r=>!heat||r.name!=='second'),cols=matrix?[...new Set(rows.map(r=>r.picks.total))]:[...new Set(rows.map(r=>r.s))].sort((x,y)=>y-x);
+ const keys=matrix?rows.map(r=>r.name):[...new Set(rows.map(r=>r.w))],cells=[];
+ const data=keys.map(k=>cols.map(c=>{
+ let r=rows.find(r=>matrix?r.name===k:r.w===k&&r.s===c);
+ if(!r)return null;let value=matrix?r.regret[c]:r.metrics[m.value];let item={r,c,value,i:cells.length};cells.push(item);return item
+ }));
+ let vals=cells.map(e=>e.value).filter(x=>x!=null),lo=Math.min(...vals),hi=Math.max(...vals);
+ let html='<small>'+rows[0].kind+' · '+(matrix?'Destination × imported mask':'Weekly gap × cumulative gap')+' · light to dark within view · select a cell for picks and uncertainty flags</small><div class="scroll"><table><tr><th>'+(matrix?'State':'W / S')+'</th>'+cols.map(x=>'<th>'+x+'</th>').join('')+'</tr>';
+ data.forEach((rr,i)=>{html+='<tr><td>'+keys[i]+'</td>'+rr.map(e=>{
+ if(!e)return '<td>·</td>';const t=e.value==null?0:(e.value-lo)/(hi-lo||1);
+ return '<td tabindex="0" data-r="'+e.i+'" style="background:hsl(173,44%,'+(96-68*t)+'%);color:'+(t>.63?'white':'#133634')+'">'+fmt(e.value)+(e.r.flags[m.value]?.includes('(')?' *':'')+'</td>'
+ }).join('')+'</tr>'});v.innerHTML=html+'</table></div>';
+ function show(e){n.innerHTML=record(a,e.r)+(matrix?'<br>Import '+e.c+' · paired regret '+e.r.costs[e.c]:'')}
+ v.querySelectorAll('[data-r]').forEach(el=>el.onclick=el.onfocus=()=>show(cells[el.dataset.r]));show(cells[0])
+ }
+ sel.onchange=m.onchange=update;update()
+}
+map('heat',['grid5','grid2']);map('horizon',['early','late','grid5','three','grid2','last','tie','wild','semi','pair','final']);
+map('matrix',Object.keys(C).filter(k=>C[k].rows.length>1));
+function frontier(){
+ const root=get('frontier'),sel=select(root,'State',Object.keys(D.fronts)),slider=document.createElement('input');
+ sel.value='grid5 -1/+1';slider.type='range';slider.min=0;slider.max=1000;slider.value=500;slider.setAttribute('aria-label','Weight on weekly payout');
+ const text=document.createElement('strong'),view=document.createElement('div'),note=document.createElement('output');
+ root.append(slider,text,view,note);
+ function update(){
+ const f=D.fronts[sel.value],l=slider.value/(1000-slider.value),choice=f.supported[f.breaks.filter(b=>l>b).length];
+ text.textContent=' λ '+(isFinite(l)?fmt(l):'weekly only');
+ const pts=f.points.map(p=>({...p,x:p.v[0],y:p.v[1],label:p.mask,active:p.mask===choice,off:!f.supported.includes(p.mask)})).sort((a,b)=>a.x-b.x);
+ function show(p){const z=p.out;note.innerHTML='<b>'+f.kind+' · mask '+p.mask+' · '+esc(p.role)+' · '+(p.active?'weight choice':'inspected alternative')+'</b><br>'+p.slate.map(esc).join(' · ')+'<br>Holdout W '+fmt(z.W)+' · S '+fmt(z.S)+' · Total '+fmt(z.T)+' · Cost '+p.cost+'<br>First W / S '+fmt(z.W1)+' / '+fmt(z.S1)+' · Paid W / S '+fmt(z.Wpaid)+' / '+fmt(z.Spaid)+'<br>Breakpoints '+(f.breaks.map(fmt).join(' · ')||'none')}
+ plot(view,pts,'Weekly EV · validation','Season EV · validation',true,show);show(pts.find(p=>p.active))
+ }
+ sel.onchange=slider.oninput=update;update()
+}
+frontier()
+</script></html>
