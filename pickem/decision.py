@@ -40,7 +40,7 @@ def validate_optimization(optimization_mode, search, candidates, validation_simu
     if type(validation_simulations) is not int or not 1000 <= validation_simulations <= MAX_VALIDATION_SIMULATIONS:
         raise OptimizationError(f"Use 1,000 to {MAX_VALIDATION_SIMULATIONS:,} validation simulations")
     if optimization_mode == "consolidated":
-        if objective not in (None, "total"):
+        if objective not in (None, "total") and not objective.startswith("weighted:"):
             raise OptimizationError("Consolidated mode requires the total objective. "
                                     "Use --optimization-mode single for other objectives")
         if search == "coordinate":
@@ -136,6 +136,10 @@ class ObjectiveError(DataError):
 def validate_objective(league, week, objective):
     weekly = any(league.payout(week))
     season = any(league.final)
+    if objective.startswith("weighted:"):
+        weight=float(objective.split(":")[1])
+        if not 0 <= weight <= 1e100 or (weight and not weekly) or not season:
+            raise ObjectiveError("Weight requires season prizes and, for positive weights, weekly prizes")
     if objective in ("weekly", "weekly-prize") and not weekly:
         raise ObjectiveError(f"Objective {objective} is unavailable because week {week} has no weekly payout")
     if objective in ("season", "season-prize") and not season:
@@ -368,4 +372,6 @@ def evaluate_slate(store, view, pending, edit, history, quote_map, clock, object
     if objective in PROBABILITIES:
         overall["diagnostic_units"] = "percentage points"
         overall["objective_probability"] = float(objective_values.mean() / 100)
+    if objective.startswith("weighted:"):
+        overall["diagnostic_units"] = "preference points (weight × weekly EV + season EV)"
     return overall, games

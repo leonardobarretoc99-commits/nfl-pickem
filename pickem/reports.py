@@ -86,6 +86,9 @@ def optimization_report(details, objective, *, html=False):
         doc.note("Objective values are in percentage points.")
     doc.note("Monte Carlo intervals measure simulation uncertainty conditional on the NFL and opponent forecasts. "
              "Forecast uncertainty lies outside these intervals.")
+    if objective.startswith("weighted:"):
+        doc.note("Optimization uses preference points. Unweighted monetary payouts appear separately.")
+        return doc.render().replace("total EV","preference score").replace(" EV"," score")
     return doc.render()
 
 

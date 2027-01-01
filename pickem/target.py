@@ -10,7 +10,7 @@ from .domain import DataError
 from .journal import digest, encode
 from .opponent_forecast import MODEL_IDS
 from .opponents import Field
-from .policy_archive import V08, archived_policy
+from .policy_archive import V08, V09, archived_policy
 from .simulate import exhaustive_limit_reason, optimize, paired, simulate
 from .state import Match
 from .strategy import implementation_version
@@ -51,7 +51,7 @@ def target_engine(data):
     version = data["assumptions"]["engine"]
     if version == implementation_version():
         return None
-    if version == V08:
+    if version in (V08,V09):
         return archived_policy(version)
     raise DataError("Simulator version differs from this revision. Use the matching release.")
 

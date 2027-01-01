@@ -84,6 +84,8 @@ class Scenarios:
             return weekly
         if objective == "season":
             return season
+        if objective.startswith("weighted:"):
+            return float(objective.split(":")[1]) * weekly + season
         if objective != "total":
             raise DataError(f"Unknown objective {objective}")
         return weekly + season + future_weekly

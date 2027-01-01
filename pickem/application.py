@@ -16,7 +16,7 @@ from .store import Store
 
 
 def add_commands(commands):
-    from .cli import add_optimization_flags
+    from .cli import add_optimization_flags, relevance_threshold
     from .simulate import OBJECTIVES
     from .target import add_command
 
@@ -65,11 +65,16 @@ def add_commands(commands):
             p.add_argument("--model", choices=("legacy", "pooled-history"))
         if name == "run":
             p.add_argument("--week", type=int)
+            p.add_argument("--relevance-threshold", type=relevance_threshold)
             p.add_argument("--force-odds-refresh", action="store_true")
-            p.add_argument("--objective", choices=OBJECTIVES, help="Override only this execution")
+            goal=p.add_mutually_exclusive_group()
+            goal.add_argument("--objective", choices=OBJECTIVES, help="Override only this execution")
+            goal.add_argument("--weekly-weight", type=float)
         if name == "cleanup":
             p.add_argument("--apply", action="store_true")
         if name == "report":
+            p.add_argument("--frontier", action="store_true")
+            p.add_argument("--weekly-weight", type=float)
             p.add_argument("--revision", type=int)
             mode = p.add_mutually_exclusive_group()
             mode.add_argument("--preview", action="store_true")
@@ -148,6 +153,11 @@ def report(profile, db, args):
     if not row:
         raise DataError("No matching saved report. Run pickem run --dry-run to generate one first.")
     d = current_health(db, json.loads(row["data"]))
+    if getattr(args,"frontier",False) or getattr(args,"weekly_weight",None) is not None:
+        from .competitive import offline
+        if args.email or args.preview:
+            raise DataError("Offline trade-offs cannot be emailed or previewed")
+        d["competition"]=offline(profile,d,args.weekly_weight)
     directory = profile.reports / str(d["revision"])
     if args.email:
         if not profile.settings["recipients"]:
@@ -198,7 +208,7 @@ def settings_for(profile, args, event):
         override = getattr(args, key, None)
         setattr(cfg, key, p[key] if override is None else override)
     cfg.week = event.week or None
-    cfg.opponent_model, cfg.relevance_threshold = p["model"], p["relevance"]
+    cfg.opponent_model, cfg.relevance_threshold = p["model"], getattr(args,"relevance_threshold",None) or p["relevance"]
     cfg.odds_max_age_minutes = p["odds_age"]
     cfg.force_odds_refresh = getattr(args, "force_odds_refresh", False)
     # An omitted objective depends on the scoring period detected by run_update.

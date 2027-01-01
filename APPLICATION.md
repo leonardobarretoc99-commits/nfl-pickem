@@ -227,3 +227,33 @@ Targeting reads the private journal, uses frozen simulation inputs and writes on
 5. If testing a league objective, use one explicit override on a subsequent authorized run. Confirm the paired differences are labeled in percentage points. Resume the usual command without an override. Always verify current availability and locks on Yahoo before making any manual selection.
 
 The v0.6 prospective implementation is preserved in a verified source archive with digest prefix `8ca923a6`. Existing original and paired archives remain in use. New cohorts pin the current digest. Previously stored projections and policies are never rewritten. No database migration is needed.
+
+## Competitive position in v1.0.0
+
+Start with the League outlook and the decision section of `analysis.md`. Recommendation is the actual saved policy. Weekly, season and total are independently selected payout strategies. A dot identifies a disagreement. The profile separates popularity from underdog count. Relative results use the opponents highlighted by the reporting threshold, with the entire field included in the prize calculation. See the [definitions](docs/competitive-analysis.md#competitive-comparisons) and [four synthetic examples](docs/examples/competitive.md).
+
+```sh
+pickem run
+pickem run --weekly-weight 2
+pickem run --weekly-weight 0.5 --optimization-mode consolidated
+pickem run --objective weekly --optimization-mode single
+pickem run --relevance-threshold 0.025
+```
+
+A temporary weight changes preference for this invocation. Default total gives one unit of weekly payout the same value as one cumulative unit. Zero selects on season alone, one uses the ordinary total optimizer and two doubles weekly priority. Use the weekly objective for the weekly-only endpoint. Do not combine an explicit objective with a weight. Use finite nonnegative weights through 1e100. A non-unit positive weight requires both prizes. Zero needs season prizes. Ordinary total can still run in the playoffs. The existing accuracy fallback for unprized profiles and probability objectives remain available. The low-level decide and update commands accept the same weight. Detailed cross-strategy comparisons use the profile reporting pipeline.
+
+### Inspect a saved decision offline
+
+```sh
+pickem report --frontier
+pickem report --revision 1 --weekly-weight 5 --markdown
+pickem report --markdown
+```
+
+Substitute an eligible revision number. The first two commands replay frozen inputs, without current odds, email or Yahoo operations. They require an editable decision, both prize types, compatible engine, rules and roster, and a matching saved evaluation. Use the ordinary report command to render the stored analysis without new simulations. Missing old comparisons are marked unavailable.
+
+Open the printed index path. Expand a weight interval to see the slate, estimated actual payouts, positive and zero payout probabilities, points and economic cost versus the recommendation. At a breakpoint either adjacent choice maximizes the validation score. The preference row shows the requested offline weight. Revisiting a different interval cannot modify a decision. The ordinary report or next publication replaces the optional view. No extra chart folders, ongoing preference, strategy enrollment or new analytical revision is created by inspection.
+
+### Acceptance check
+
+Run the synthetic suite and `pickem demo` first. With operator-approved fresh inputs and provider access, use `pickem run --dry-run` before lock. Dry run suppresses mail and can still refresh prices. Verify team order, credited points, prize availability, submission state, cutoff and remaining opportunities. Compare the selected slate to total under ordinary settings. Check that total EV sums the three monetary columns. Regenerate the frontier offline for the same revision and verify unchanged recommendations and provider usage. Confirm the next ordinary run has no temporary weight. Keep Yahoo entry manual.
